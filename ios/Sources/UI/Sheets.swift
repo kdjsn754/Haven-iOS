@@ -234,6 +234,7 @@ struct FilterSheet: View {
 struct QuickActionSheet: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var favorites: FavoritesStore
+    @EnvironmentObject private var history: DownloadHistoryStore
     @EnvironmentObject private var toasts: ToastCenter
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
@@ -348,6 +349,7 @@ struct QuickActionSheet: View {
         do {
             try await MediaStore.shared.saveToAlbum(wallpaper)
             settings.markDownloaded(wallpaper.id)
+            history.record(wallpaper)
             toasts.show("已保存到相册 · Haven")
             dismiss()
         } catch {

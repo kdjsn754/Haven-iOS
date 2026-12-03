@@ -4,6 +4,7 @@ import SwiftUI
 struct HavenApp: App {
     @StateObject private var settings = AppSettings()
     @StateObject private var favorites = FavoritesStore()
+    @StateObject private var history = DownloadHistoryStore()
     @StateObject private var home = FeedStore()
     @StateObject private var toasts = ToastCenter()
 
@@ -12,6 +13,7 @@ struct HavenApp: App {
             RootView()
                 .environmentObject(settings)
                 .environmentObject(favorites)
+                .environmentObject(history)
                 .environmentObject(home)
                 .environmentObject(toasts)
                 .preferredColorScheme(settings.theme.colorScheme)
@@ -27,6 +29,7 @@ enum Tab: Hashable {
 enum Route: Hashable {
     case search
     case favorites
+    case downloads
     case detail(String)
     // 设置二级页
     case settingsAccount
@@ -141,6 +144,10 @@ struct RootView: View {
                 .toolbar(.visible, for: .navigationBar)
                 .toolbar(.hidden, for: .tabBar)
 
+        case .downloads:
+            DownloadsPage(onOpenDetail: { path.wrappedValue.append(.detail($0)) })
+                .toolbar(.visible, for: .navigationBar)
+
         case .settingsAccount:
             // 设置二级页保留系统导航栏（原生返回 + 侧滑），底栏继续显示。
             AccountPage()
@@ -149,7 +156,7 @@ struct RootView: View {
             BrowsePage(onOpen: { path.wrappedValue.append($0) })
 
         case .settingsStorage:
-            StoragePage()
+            StoragePage(onOpen: { path.wrappedValue.append($0) })
 
         case .settingsAbout:
             AboutPage()

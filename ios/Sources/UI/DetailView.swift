@@ -4,8 +4,10 @@ import UIKit
 struct DetailView: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var favorites: FavoritesStore
+    @EnvironmentObject private var history: DownloadHistoryStore
     @EnvironmentObject private var toasts: ToastCenter
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.openURL) private var openURL
 
     let id: String
     let onBack: () -> Void
@@ -156,8 +158,17 @@ struct DetailView: View {
     // MARK: 信息行
 
     private func infoSection(_ item: Wallpaper, onJumpSimilar: @escaping () -> Void) -> some View {
-        VStack(spacing: 0) {
-            infoRow(icon: "person", label: "上传者", value: item.uploaderLabel, tappable: false, action: nil)
+        let hasUploader = !item.uploaderLabel.isEmpty && item.uploaderLabel != "匿名"
+        return VStack(spacing: 0) {
+            // 上传者可点：跳到他在 wallhaven 的主页，看看同一个作者的其他作品。
+            infoRow(
+                icon: "person",
+                label: "上传者",
+                value: item.uploaderLabel,
+                tappable: hasUploader,
+                trailing: hasUploader ? "arrow.up.right" : "",
+                action: { openUploader(item) }
+            )
             infoRow(
                 icon: "link",
                 label: "链接",
@@ -193,6 +204,7 @@ struct DetailView: View {
         label: String,
         value: String,
         tappable: Bool,
+        trailing: String = "",
         action: (() -> Void)?
     ) -> some View {
         Button {
@@ -212,6 +224,11 @@ struct DetailView: View {
                     .foregroundStyle(tappable ? palette.textPrimary : palette.textSecondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
+                if !trailing.isEmpty {
+                    Image(systemName: trailing)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(palette.textTertiary)
+                }
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 16)
@@ -292,6 +309,16 @@ struct DetailView: View {
         toasts.show("链接已复制")
     }
 
+    /// 打开上传者在 wallhaven 的主页（用户名里可能有空格之类的字符，先编码）。
+    private func openUploader(_ item: Wallpaper) {
+        guard let name = item.uploader, !name.isEmpty else { return }
+        guard
+            let encoded = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+            let url = URL(string: "https://wallhaven.cc/user/" + encoded)
+        else { return }
+        openURL(url)
+    }
+
     @MainActor
     private func download(_ item: Wallpaper) async {
         guard !saving else { return }
@@ -300,6 +327,7 @@ struct DetailView: View {
         do {
             try await MediaStore.shared.saveToAlbum(item)
             settings.markDownloaded(item.id)
+            history.record(item)
             toasts.show("已保存到相册 · Haven")
         } catch {
             toasts.show((error as? MediaError)?.errorDescription ?? "保存失败，请稍后再试")

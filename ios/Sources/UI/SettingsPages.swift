@@ -221,8 +221,11 @@ struct BrowsePage: View {
 struct StoragePage: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var favorites: FavoritesStore
+    @EnvironmentObject private var history: DownloadHistoryStore
     @EnvironmentObject private var toasts: ToastCenter
     @Environment(\.colorScheme) private var scheme
+
+    let onOpen: (Route) -> Void
 
     @State private var cacheSize = ""
     @State private var confirmClearFavorites = false
@@ -243,6 +246,18 @@ struct StoragePage: View {
                     title: "保存位置",
                     value: "照片 / Haven"
                 )
+                SettingsDivider()
+                Button {
+                    onOpen(.downloads)
+                } label: {
+                    SettingsRowBody(
+                        symbol: "square.and.arrow.down", tint: SettingsTint.blue,
+                        title: "下载记录",
+                        value: history.isEmpty ? "暂无" : "\(history.count) 张",
+                        chevron: true
+                    )
+                }
+                .buttonStyle(.plain)
                 SettingsDivider()
                 Button {
                     clearCache()
