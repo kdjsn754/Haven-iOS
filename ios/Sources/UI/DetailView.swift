@@ -7,11 +7,11 @@ struct DetailView: View {
     @EnvironmentObject private var history: DownloadHistoryStore
     @EnvironmentObject private var toasts: ToastCenter
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.openURL) private var openURL
 
     let id: String
     let onBack: () -> Void
     let onOpenDetail: (String) -> Void
+    let onOpenUser: (String) -> Void
 
     @State private var wallpaper: Wallpaper?
     @State private var similar: [Wallpaper] = []
@@ -160,13 +160,13 @@ struct DetailView: View {
     private func infoSection(_ item: Wallpaper, onJumpSimilar: @escaping () -> Void) -> some View {
         let hasUploader = !item.uploaderLabel.isEmpty && item.uploaderLabel != "匿名"
         return VStack(spacing: 0) {
-            // 上传者可点：跳到他在 wallhaven 的主页，看看同一个作者的其他作品。
+            // 上传者可点：在 App 内打开他的主页，看他上传的全部作品。
             infoRow(
                 icon: "person",
                 label: "上传者",
                 value: item.uploaderLabel,
                 tappable: hasUploader,
-                trailing: hasUploader ? "arrow.up.right" : "",
+                trailing: hasUploader ? "chevron.right" : "",
                 action: { openUploader(item) }
             )
             infoRow(
@@ -309,14 +309,10 @@ struct DetailView: View {
         toasts.show("链接已复制")
     }
 
-    /// 打开上传者在 wallhaven 的主页（用户名里可能有空格之类的字符，先编码）。
+    /// 打开上传者主页（页内 push，不出 App）。
     private func openUploader(_ item: Wallpaper) {
         guard let name = item.uploader, !name.isEmpty else { return }
-        guard
-            let encoded = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
-            let url = URL(string: "https://wallhaven.cc/user/" + encoded)
-        else { return }
-        openURL(url)
+        onOpenUser(name)
     }
 
     @MainActor

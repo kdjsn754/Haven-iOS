@@ -31,6 +31,8 @@ enum Route: Hashable {
     case favorites
     case downloads
     case detail(String)
+    /// 上传者主页（app 内查看他上传的全部作品）
+    case user(String)
     // 设置二级页
     case settingsAccount
     case settingsBrowse
@@ -165,13 +167,21 @@ struct RootView: View {
             DetailView(
                 id: id,
                 onBack: { pop(path) },
-                onOpenDetail: { path.wrappedValue.append(.detail($0)) }
+                onOpenDetail: { path.wrappedValue.append(.detail($0)) },
+                onOpenUser: { path.wrappedValue.append(.user($0)) }
             )
             // 详情页留系统导航栏：返回按钮就是系统玻璃圆钮，页面上不再叠第二套按钮。
             .toolbar(.visible, for: .navigationBar)
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .tabBar)
+
+        case .user(let name):
+            UserView(username: name, onOpenDetail: { path.wrappedValue.append(.detail($0)) })
+                // 原生导航栏 + 标题 = 用户名，返回与侧滑都交给系统。
+                .toolbar(.visible, for: .navigationBar)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar(.hidden, for: .tabBar)
         }
     }
 
