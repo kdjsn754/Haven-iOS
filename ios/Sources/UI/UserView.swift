@@ -1,5 +1,18 @@
 import SwiftUI
 
+/// 作者主页各排序的独立状态容器：切「最新 / 浏览 / 收藏」再切回时保留原列表。
+@MainActor
+private final class UserFeedsStore: ObservableObject {
+    private var stores: [Sorting: FeedStore] = [:]
+
+    func store(for sorting: Sorting) -> FeedStore {
+        if let existing = stores[sorting] { return existing }
+        let created = FeedStore()
+        stores[sorting] = created
+        return created
+    }
+}
+
 /// 上传者主页：在 App 内直接看他上传的全部作品，不再跳去浏览器。
 ///
 /// 数据侧用的是 Wallhaven 搜索的高级语法 `q=@用户名`——官方 API 没有公开的
@@ -11,19 +24,85 @@ struct UserView: View {
     let username: String
     let onOpenDetail: (String) -> Void
 
-    @StateObject private var feed = FeedStore()
+    @StateObject private var feeds = UserFeedsStore()
     @State private var sorting: Sorting = .dateAdded
+    @State private var mountedSortings: Set<Sorting> = [.dateAdded]
     @State private var quick: Wallpaper?
 
     private var palette: Palette { Palette(dark: scheme == .dark) }
-    private var apiKey: String { settings.trimmedKey }
     /// 这里的排序只保留对「某人的作品」有意义的几种。
     private var sortOptions: [Sorting] { [.dateAdded, .views, .favorites] }
+
+    var body: some View {
+        ZStack {
+            ForEach(sortOptions) { option in
+                if mountedSortings.contains(option) || option == sorting {
+                    let isActive = option == sorting
+                    UserFeedPage(
+                        username: username,
+                        sorting: option,
+                        sortOptions: sortOptions,
+                        feed: feeds.store(for: option),
+                        isActive: isActive,
+                        onSelectSorting: { next in
+                            mountedSortings.insert(next)
+                            sorting = next
+                        },
+                        onOpenDetail: onOpenDetail,
+                        onLongPress: { quick = $0 }
+                    )
+                    .opacity(isActive ? 1 : 0)
+                    .allowsHitTesting(isActive)
+                    .zIndex(isActive ? 1 : 0)
+                }
+            }
+        }
+        .background(palette.background)
+        // 系统导航栏交给系统管，侧滑返回照旧有；这里只是多一层保险。
+        .background(SwipeBackEnabler())
+        .navigationTitle(username)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
+        .toolbar(.hidden, for: .tabBar)
+        .sheet(item: $quick) { item in
+            QuickActionSheet(wallpaper: item) {
+                onOpenDetail(item.id)
+            }
+        }
+    }
+}
+
+// MARK: - 作者页单个排序视图（独立保活）
+
+private struct UserFeedPage: View {
+    @EnvironmentObject private var settings: AppSettings
+    @Environment(\.colorScheme) private var scheme
+
+    let username: String
+    let sorting: Sorting
+    let sortOptions: [Sorting]
+    @ObservedObject var feed: FeedStore
+    let isActive: Bool
+    let onSelectSorting: (Sorting) -> Void
+    let onOpenDetail: (String) -> Void
+    let onLongPress: (Wallpaper) -> Void
+
+    private var palette: Palette { Palette(dark: scheme == .dark) }
+    private var apiKey: String { settings.trimmedKey }
+    private var scrollKey: String { "user.\(username.lowercased()).\(sorting.rawValue)" }
 
     var body: some View {
         GeometryReader { geo in
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(spacing: 0) {
+                    ScrollPositionBridge(
+                        key: scrollKey,
+                        isActive: isActive,
+                        hasContent: !feed.items.isEmpty,
+                        persist: false
+                    )
+                    .frame(height: 0)
+
                     header
                     sortRow
 
@@ -39,7 +118,7 @@ struct UserView: View {
                             downloadedIds: settings.downloadedIds,
                             enableLoadMore: true,
                             onOpen: { onOpenDetail($0.id) },
-                            onLongPress: { quick = $0 },
+                            onLongPress: onLongPress,
                             onReachEnd: { feed.loadMore(apiKey: apiKey) }
                         )
                         .padding(.horizontal, M.gridInset)
@@ -51,20 +130,17 @@ struct UserView: View {
             }
             .refreshable { await feed.refresh(apiKey: apiKey) }
         }
-        .background(palette.background)
-        // 系统导航栏交给系统管，侧滑返回照旧有；这里只是多一层保险。
-        .background(SwipeBackEnabler())
-        .navigationTitle(username)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.visible, for: .navigationBar)
-        .toolbar(.hidden, for: .tabBar)
-        .onAppear { submit() }
-        .onChange(of: settings.filters.purities) { _, _ in submit() }
-        .onChange(of: settings.apiKey) { _, _ in submit() }
-        .sheet(item: $quick) { item in
-            QuickActionSheet(wallpaper: item) {
-                onOpenDetail(item.id)
-            }
+        .onAppear {
+            if isActive { submit() }
+        }
+        .onChange(of: isActive) { _, nowActive in
+            if nowActive { submit() }
+        }
+        .onChange(of: settings.filters.purities) { _, _ in
+            if isActive { submit() }
+        }
+        .onChange(of: settings.apiKey) { _, _ in
+            if isActive { submit() }
         }
     }
 
@@ -119,8 +195,7 @@ struct UserView: View {
                 ForEach(sortOptions) { option in
                     PillChip(title: option.label, selected: sorting == option) {
                         guard sorting != option else { return }
-                        sorting = option
-                        submit()
+                        onSelectSorting(option)
                     }
                 }
             }

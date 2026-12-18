@@ -17,17 +17,30 @@ final class FeedStore: ObservableObject {
 
     private var apiKey = ""
 
+    /// 列表数据、页码或种子变化后回调（用于触发本地快照防抖落盘）。
+    var onStateChanged: (() -> Void)?
+    /// 当列表因筛选变化或主动刷新而清空重头加载时回调（用于把滚动位置归零）。
+    var onReset: (() -> Void)?
+
     /// 提交一组条件。与上次完全相同且列表非空时直接返回——
-    /// 这是「进详情再返回，列表不跳回顶部」的关键。
+    /// 这是「进详情再返回、切榜单回来、以及冷启动恢复后列表不跳回顶部」的关键。
     func submit(_ newParams: FeedParams, apiKey: String) {
         let key = newParams.key
         self.apiKey = apiKey
-        if key == submittedKey && !items.isEmpty { return }
+        if key == submittedKey && !items.isEmpty {
+            // 同步除 seed 以外的参数，确保冷启动恢复快照后继续翻页时参数完整
+            let preservedSeed = params.seed
+            var merged = newParams
+            merged.seed = preservedSeed
+            params = merged
+            return
+        }
         submittedKey = key
         var fresh = newParams
         fresh.seed = nil
         params = fresh
         page = 1
+        onReset?()
         start(reset: true)
     }
 
@@ -36,6 +49,7 @@ final class FeedStore: ObservableObject {
         self.apiKey = apiKey
         if params.sorting == .random { params.seed = nil }
         page = 1
+        onReset?()
         start(reset: true)
     }
 
@@ -54,6 +68,45 @@ final class FeedStore: ObservableObject {
     func submitAndWait(_ newParams: FeedParams, apiKey: String) async {
         submit(newParams, apiKey: apiKey)
         await task?.value
+    }
+
+    // MARK: - 本地快照导入 / 导出
+
+    func exportSnapshot(maxItems: Int = 480) -> [String: Any]? {
+        guard let submittedKey, !items.isEmpty else { return nil }
+        let slice = items.count > maxItems ? Array(items.prefix(maxItems)) : items
+        var dict: [String: Any] = [
+            "submitted_key": submittedKey,
+            "page": page,
+            "last_page": lastPage,
+            "end_reached": endReached,
+            "sorting": params.sorting.rawValue,
+            "items": slice.map { $0.jsonObject },
+        ]
+        if let seed = params.seed, !seed.isEmpty {
+            dict["seed"] = seed
+        }
+        return dict
+    }
+
+    func restoreSnapshot(_ dict: [String: Any]) {
+        guard let key = dict["submitted_key"] as? String, !key.isEmpty,
+              let rawItems = dict["items"] as? [[String: Any]]
+        else { return }
+        let restored = rawItems.compactMap { Wallpaper(json: $0) }
+        guard !restored.isEmpty else { return }
+
+        submittedKey = key
+        items = restored
+        page = max(1, (dict["page"] as? Int) ?? 2)
+        lastPage = max(1, (dict["last_page"] as? Int) ?? page)
+        endReached = (dict["end_reached"] as? Bool) ?? false
+        if let rawSort = dict["sorting"] as? String, let s = Sorting(rawValue: rawSort) {
+            params.sorting = s
+        }
+        if let seed = dict["seed"] as? String, !seed.isEmpty {
+            params.seed = seed
+        }
     }
 
     private func start(reset: Bool) {
@@ -89,6 +142,7 @@ final class FeedStore: ObservableObject {
                 self.endReached = requestPage >= result.lastPage || result.items.isEmpty
                 if !self.endReached { self.page = requestPage + 1 } else { self.page = requestPage }
                 self.error = nil
+                self.onStateChanged?()
             } catch {
                 if !Task.isCancelled {
                     self.error = (error as? APIError)?.message ?? error.localizedDescription

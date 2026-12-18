@@ -58,28 +58,38 @@ struct FavoritesView: View {
     private var content: some View {
         GeometryReader { geo in
             ScrollView(.vertical, showsIndicators: false) {
-                if favorites.items.isEmpty {
-                    EmptyStateView(
-                        systemImage: "heart",
-                        title: "还没有收藏",
-                        subtitle: "在任意壁纸上长按，或在详情页点「收藏」"
+                VStack(spacing: 0) {
+                    ScrollPositionBridge(
+                        key: "favorites",
+                        isActive: true,
+                        hasContent: !favorites.items.isEmpty,
+                        persist: true
                     )
-                    .frame(minHeight: max(geo.size.height * 0.65, 240))
-                    .padding(.bottom, 40)
-                } else {
-                    MasonryColumns(
-                        items: favorites.items,
-                        columns: settings.columns,
-                        width: geo.size.width - M.gridInset * 2,
-                        showMeta: settings.showMeta,
-                        downloadedIds: settings.downloadedIds,
-                        enableLoadMore: false,
-                        onOpen: { onOpenDetail($0.id) },
-                        onLongPress: { pendingRemoval = $0 },
-                        onReachEnd: {}
-                    )
-                    .padding(.horizontal, M.gridInset)
-                    .padding(.bottom, 40)
+                    .frame(height: 0)
+
+                    if favorites.items.isEmpty {
+                        EmptyStateView(
+                            systemImage: "heart",
+                            title: "还没有收藏",
+                            subtitle: "在任意壁纸上长按，或在详情页点「收藏」"
+                        )
+                        .frame(minHeight: max(geo.size.height * 0.65, 240))
+                        .padding(.bottom, 40)
+                    } else {
+                        MasonryColumns(
+                            items: favorites.items,
+                            columns: settings.columns,
+                            width: geo.size.width - M.gridInset * 2,
+                            showMeta: settings.showMeta,
+                            downloadedIds: settings.downloadedIds,
+                            enableLoadMore: false,
+                            onOpen: { onOpenDetail($0.id) },
+                            onLongPress: { pendingRemoval = $0 },
+                            onReachEnd: {}
+                        )
+                        .padding(.horizontal, M.gridInset)
+                        .padding(.bottom, 40)
+                    }
                 }
             }
         }

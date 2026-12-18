@@ -2,10 +2,12 @@ import SwiftUI
 
 @main
 struct HavenApp: App {
+    @Environment(\.scenePhase) private var scenePhase
+
     @StateObject private var settings = AppSettings()
     @StateObject private var favorites = FavoritesStore()
     @StateObject private var history = DownloadHistoryStore()
-    @StateObject private var home = FeedStore()
+    @StateObject private var homeFeeds = HomeFeedsStore()
     @StateObject private var toasts = ToastCenter()
 
     var body: some Scene {
@@ -14,9 +16,15 @@ struct HavenApp: App {
                 .environmentObject(settings)
                 .environmentObject(favorites)
                 .environmentObject(history)
-                .environmentObject(home)
+                .environmentObject(homeFeeds)
                 .environmentObject(toasts)
                 .preferredColorScheme(settings.theme.colorScheme)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .inactive || phase == .background {
+                homeFeeds.flush()
+                ScrollMemoryStore.shared.flush()
+            }
         }
     }
 }
@@ -43,7 +51,7 @@ enum Route: Hashable {
 struct RootView: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var favorites: FavoritesStore
-    @EnvironmentObject private var home: FeedStore
+    @EnvironmentObject private var homeFeeds: HomeFeedsStore
     @EnvironmentObject private var toasts: ToastCenter
     @Environment(\.colorScheme) private var scheme
 
