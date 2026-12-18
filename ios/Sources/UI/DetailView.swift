@@ -19,6 +19,7 @@ struct DetailView: View {
     @State private var loading = true
     @State private var saving = false
     @State private var showFullscreen = false
+    @Namespace private var zoomNamespace
 
     private var palette: Palette { Palette(dark: scheme == .dark) }
     private var isFavorite: Bool { favorites.isFavorite(id) }
@@ -70,7 +71,7 @@ struct DetailView: View {
         .task(id: id) { await load() }
         .fullScreenCover(isPresented: $showFullscreen) {
             if let item = wallpaper ?? preview {
-                FullscreenViewer(url: item.path)
+                FullscreenViewer(item: item, zoomNamespace: zoomNamespace)
             }
         }
     }
@@ -93,6 +94,7 @@ struct DetailView: View {
         }
         .frame(width: width, height: height)
         .clipped()
+        .zoomSource(id: id, in: zoomNamespace, cornerRadius: 0)
         .contentShape(Rectangle())
         .onTapGesture {
             if settingImageReady { showFullscreen = true }
@@ -354,113 +356,6 @@ struct DetailView: View {
             purity: purity
         ) {
             similar = Array(list.prefix(8))
-        }
-    }
-}
-
-// MARK: - 全屏查看
-
-struct FullscreenViewer: View {
-    let url: String
-
-    @Environment(\.dismiss) private var dismiss
-
-    @State private var image: UIImage?
-    @State private var scale: CGFloat = 1
-    @State private var baseScale: CGFloat = 1
-    @State private var offset: CGSize = .zero
-    @State private var baseOffset: CGSize = .zero
-
-    var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-
-            if let image {
-                Image(uiImage: image)
-                    .resizable()
-                    .aspectRatio(contentMode: .fit)
-                    .scaleEffect(scale)
-                    .offset(offset)
-                    .gesture(dragGesture)
-                    .simultaneousGesture(magnifyGesture)
-                    .onTapGesture(count: 2) { toggleZoom() }
-                    .onTapGesture { if scale <= 1.01 { dismiss() } }
-            } else {
-                ProgressView()
-                    .tint(.white)
-            }
-
-            VStack {
-                HStack {
-                    Spacer()
-                    Button {
-                        dismiss()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(Color.white)
-                            .frame(width: 42, height: 42)
-                            .background(Color.white.opacity(0.14))
-                            .clipShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                }
-                Spacer()
-            }
-            .padding(.horizontal, 14)
-            .padding(.top, 6)
-        }
-        .statusBarHidden(true)
-        .task {
-            image = await ImageCache.shared.load(url)
-        }
-    }
-
-    private var magnifyGesture: some Gesture {
-        MagnificationGesture()
-            .onChanged { value in
-                scale = min(max(baseScale * value, 1), 6)
-            }
-            .onEnded { _ in
-                baseScale = scale
-                if scale <= 1.01 { resetTransform() }
-            }
-    }
-
-    private var dragGesture: some Gesture {
-        DragGesture()
-            .onChanged { value in
-                guard scale > 1 else { return }
-                offset = CGSize(
-                    width: baseOffset.width + value.translation.width,
-                    height: baseOffset.height + value.translation.height
-                )
-            }
-            .onEnded { _ in
-                baseOffset = offset
-            }
-    }
-
-    private func toggleZoom() {
-        withAnimation(.easeOut(duration: 0.22)) {
-            if scale > 1.2 {
-                scale = 1
-                baseScale = 1
-                offset = .zero
-                baseOffset = .zero
-            } else {
-                scale = 2.5
-                baseScale = 2.5
-            }
-        }
-    }
-
-    private func resetTransform() {
-        withAnimation(.easeOut(duration: 0.2)) {
-            scale = 1
-            baseScale = 1
-            offset = .zero
-            baseOffset = .zero
         }
     }
 }
