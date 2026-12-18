@@ -22,6 +22,8 @@ struct UserView: View {
     @Environment(\.colorScheme) private var scheme
 
     let username: String
+    /// 从详情页点击上传者带入的当前壁纸 id：自动翻页并居中定位到这张图。
+    var anchorWallpaperId: String? = nil
     let onOpenDetail: (String) -> Void
 
     @StateObject private var feeds = UserFeedsStore()
@@ -42,6 +44,7 @@ struct UserView: View {
                         username: username,
                         sorting: option,
                         sortOptions: sortOptions,
+                        anchorWallpaperId: option == .dateAdded ? anchorWallpaperId : nil,
                         feed: feeds.store(for: option),
                         isActive: isActive,
                         onSelectSorting: { next in
@@ -72,20 +75,35 @@ struct UserView: View {
     }
 }
 
-// MARK: - 作者页单个排序视图（独立保活）
+// MARK: - 作者页单个排序视图（独立保活 + 自动定位）
 
 private struct UserFeedPage: View {
+    private enum LocateState: Equatable {
+        case idle
+        case searching(page: Int)
+        case notFound(String)
+    }
+
     @EnvironmentObject private var settings: AppSettings
     @Environment(\.colorScheme) private var scheme
 
     let username: String
     let sorting: Sorting
     let sortOptions: [Sorting]
+    let anchorWallpaperId: String?
     @ObservedObject var feed: FeedStore
     let isActive: Bool
     let onSelectSorting: (Sorting) -> Void
     let onOpenDetail: (String) -> Void
     let onLongPress: (Wallpaper) -> Void
+
+    @State private var locateState: LocateState = .idle
+    @State private var highlightedId: String?
+    @State private var hasHandledAnchor = false
+    @State private var scrollResetToken = 0
+    @State private var locateTask: Task<Void, Never>?
+
+    private let maxAutoLocatePages = 20
 
     private var palette: Palette { Palette(dark: scheme == .dark) }
     private var apiKey: String { settings.trimmedKey }
@@ -93,54 +111,213 @@ private struct UserFeedPage: View {
 
     var body: some View {
         GeometryReader { geo in
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: 0) {
-                    ScrollPositionBridge(
-                        key: scrollKey,
-                        isActive: isActive,
-                        hasContent: !feed.items.isEmpty,
-                        persist: false
-                    )
-                    .frame(height: 0)
+            ScrollViewReader { proxy in
+                ZStack(alignment: .top) {
+                    ScrollView(.vertical, showsIndicators: false) {
+                        VStack(spacing: 0) {
+                            ScrollPositionBridge(
+                                key: scrollKey,
+                                isActive: isActive && locateState == .idle,
+                                hasContent: !feed.items.isEmpty,
+                                persist: false,
+                                resetToken: scrollResetToken
+                            )
+                            .frame(height: 0)
 
-                    header
-                    sortRow
+                            header
+                            sortRow
 
-                    if feed.items.isEmpty {
-                        stateArea
-                            .frame(minHeight: max(geo.size.height * 0.5, 220))
-                    } else {
-                        MasonryColumns(
-                            items: feed.items,
-                            columns: settings.columns,
-                            width: geo.size.width - M.gridInset * 2,
-                            showMeta: settings.showMeta,
-                            downloadedIds: settings.downloadedIds,
-                            enableLoadMore: true,
-                            onOpen: { onOpenDetail($0.id) },
-                            onLongPress: onLongPress,
-                            onReachEnd: { feed.loadMore(apiKey: apiKey) }
-                        )
-                        .padding(.horizontal, M.gridInset)
+                            if feed.items.isEmpty {
+                                stateArea
+                                    .frame(minHeight: max(geo.size.height * 0.5, 220))
+                            } else {
+                                MasonryColumns(
+                                    items: feed.items,
+                                    columns: settings.columns,
+                                    width: geo.size.width - M.gridInset * 2,
+                                    showMeta: settings.showMeta,
+                                    downloadedIds: settings.downloadedIds,
+                                    enableLoadMore: true,
+                                    highlightedId: highlightedId,
+                                    onOpen: { onOpenDetail($0.id) },
+                                    onLongPress: onLongPress,
+                                    onReachEnd: { feed.loadMore(apiKey: apiKey) }
+                                )
+                                .padding(.horizontal, M.gridInset)
 
-                        footer
+                                footer
+                            }
+                        }
+                        .padding(.bottom, 40)
+                    }
+                    .refreshable {
+                        cancelLocate()
+                        highlightedId = nil
+                        await feed.refresh(apiKey: apiKey)
+                    }
+
+                    locateBanner
+                }
+                .onAppear {
+                    if isActive {
+                        submit()
+                        startLocateIfNeeded(proxy: proxy)
                     }
                 }
-                .padding(.bottom, 40)
+                .onChange(of: isActive) { _, nowActive in
+                    if nowActive {
+                        submit()
+                        startLocateIfNeeded(proxy: proxy)
+                    } else {
+                        cancelLocate()
+                    }
+                }
+                .onChange(of: settings.filters.purities) { _, _ in
+                    if isActive { submit() }
+                }
+                .onChange(of: settings.apiKey) { _, _ in
+                    if isActive { submit() }
+                }
+                .onDisappear {
+                    cancelLocate()
+                }
             }
-            .refreshable { await feed.refresh(apiKey: apiKey) }
         }
-        .onAppear {
-            if isActive { submit() }
+    }
+
+    // MARK: 自动定位进度条
+
+    @ViewBuilder
+    private var locateBanner: some View {
+        switch locateState {
+        case .idle:
+            EmptyView()
+        case .searching(let page):
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(palette.onInk)
+                Text(page > 1 ? "正在定位当前壁纸 · 第 \(page) 页" : "正在定位当前壁纸…")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(palette.onInk)
+                Button("取消") {
+                    cancelLocate()
+                }
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(palette.onInk.opacity(0.85))
+                .padding(.leading, 4)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(palette.ink.opacity(0.92), in: Capsule())
+            .shadow(color: Color.black.opacity(0.18), radius: 8, x: 0, y: 4)
+            .padding(.top, 8)
+            .transition(.move(edge: .top).combined(with: .opacity))
+        case .notFound(let message):
+            Text(message)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(palette.onInk)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(palette.ink.opacity(0.92), in: Capsule())
+                .shadow(color: Color.black.opacity(0.18), radius: 8, x: 0, y: 4)
+                .padding(.top, 8)
+                .transition(.move(edge: .top).combined(with: .opacity))
         }
-        .onChange(of: isActive) { _, nowActive in
-            if nowActive { submit() }
+    }
+
+    // MARK: 定位逻辑
+
+    private func startLocateIfNeeded(proxy: ScrollViewProxy) {
+        guard !hasHandledAnchor, let targetId = anchorWallpaperId, !targetId.isEmpty else { return }
+        hasHandledAnchor = true
+        // 清空同作者旧会话滚动位置，避免和本次定位冲突
+        ScrollMemoryStore.shared.reset(for: scrollKey, persist: false)
+        scrollResetToken += 1
+
+        locateTask?.cancel()
+        locateTask = Task { @MainActor in
+            withAnimation(.easeOut(duration: 0.2)) {
+                locateState = .searching(page: max(1, feed.loadedPages))
+            }
+
+            // 等待首屏请求完成
+            await feed.waitForCurrentTask()
+            if Task.isCancelled { return }
+
+            // 逐页查找目标壁纸，直到找到 / 到底 / 达到自动查找上限
+            while !Task.isCancelled {
+                if feed.items.contains(where: { $0.id == targetId }) {
+                    locateState = .idle
+                    scrollToTarget(targetId, proxy: proxy)
+                    return
+                }
+                if feed.endReached || feed.error != nil || feed.loadedPages >= maxAutoLocatePages {
+                    break
+                }
+                let nextPage = feed.loadedPages + 1
+                locateState = .searching(page: nextPage)
+                // 轻量节流，避免连续翻页触发 Wallhaven 接口频率限制
+                try? await Task.sleep(nanoseconds: 160_000_000)
+                if Task.isCancelled { return }
+                await feed.loadMoreAndWait(apiKey: apiKey)
+            }
+
+            guard !Task.isCancelled else { return }
+
+            if feed.items.contains(where: { $0.id == targetId }) {
+                locateState = .idle
+                scrollToTarget(targetId, proxy: proxy)
+                return
+            }
+
+            let tip: String
+            if let cached = WallpaperCache.shared.get(targetId),
+               !settings.filters.purities.contains(cached.purity) {
+                tip = "当前分级筛选隐藏了这张壁纸"
+            } else if !feed.endReached {
+                tip = "该作品较早，暂未在最近 \(feed.items.count) 张中找到"
+            } else {
+                tip = "未在当前筛选下找到这张壁纸"
+            }
+
+            withAnimation(.easeOut(duration: 0.2)) {
+                locateState = .notFound(tip)
+            }
+            try? await Task.sleep(nanoseconds: 2_800_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.2)) {
+                locateState = .idle
+            }
         }
-        .onChange(of: settings.filters.purities) { _, _ in
-            if isActive { submit() }
+    }
+
+    private func scrollToTarget(_ targetId: String, proxy: ScrollViewProxy) {
+        highlightedId = targetId
+        // 先立即跳过去让 LazyVStack 展开目标附近区域，再微调居中对齐
+        proxy.scrollTo(targetId, anchor: .center)
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.25)) {
+                proxy.scrollTo(targetId, anchor: .center)
+            }
+            // 高亮保留约 3.5 秒后柔和淡出
+            try? await Task.sleep(nanoseconds: 3_500_000_000)
+            guard !Task.isCancelled, highlightedId == targetId else { return }
+            withAnimation(.easeOut(duration: 0.35)) {
+                highlightedId = nil
+            }
         }
-        .onChange(of: settings.apiKey) { _, _ in
-            if isActive { submit() }
+    }
+
+    private func cancelLocate() {
+        locateTask?.cancel()
+        locateTask = nil
+        if locateState != .idle {
+            withAnimation(.easeOut(duration: 0.18)) {
+                locateState = .idle
+            }
         }
     }
 

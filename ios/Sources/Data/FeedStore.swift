@@ -59,6 +59,23 @@ final class FeedStore: ObservableObject {
         start(reset: false)
     }
 
+    /// 已成功加载的页数（供作者页自动定位进度展示）。
+    var loadedPages: Int {
+        if items.isEmpty { return 0 }
+        return endReached ? max(1, page) : max(1, page - 1)
+    }
+
+    /// 等待当前正在进行的请求（首屏或翻页）完成。
+    func waitForCurrentTask() async {
+        await task?.value
+    }
+
+    /// 翻下一页并等待请求完成（供作者页自动查找目标壁纸使用）。
+    func loadMoreAndWait(apiKey: String) async {
+        loadMore(apiKey: apiKey)
+        await task?.value
+    }
+
     func refresh(apiKey: String) async {
         reload(apiKey: apiKey)
         await task?.value

@@ -308,6 +308,7 @@ struct MasonryColumns: View {
     let showMeta: Bool
     let downloadedIds: Set<String>
     let enableLoadMore: Bool
+    var highlightedId: String? = nil
     let onOpen: (Wallpaper) -> Void
     let onLongPress: (Wallpaper) -> Void
     let onReachEnd: () -> Void
@@ -345,12 +346,33 @@ struct MasonryColumns: View {
             ForEach(Array(sets.enumerated()), id: \.offset) { pair in
                 LazyVStack(spacing: M.gridSpacing) {
                     ForEach(pair.element) { item in
+                        let isHighlighted = highlightedId == item.id
                         WallpaperCard(
                             item: item,
                             width: columnWidth,
                             showMeta: showMeta,
                             downloaded: downloadedIds.contains(item.id)
                         )
+                        .overlay {
+                            if isHighlighted {
+                                RoundedRectangle(cornerRadius: M.cardRadius, style: .continuous)
+                                    .strokeBorder(Color.accentColor, lineWidth: 3)
+                                    .shadow(color: Color.accentColor.opacity(0.45), radius: 8, x: 0, y: 0)
+                            }
+                        }
+                        .overlay(alignment: .bottomTrailing) {
+                            if isHighlighted {
+                                Text("当前")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(Color.white)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(Color.accentColor, in: Capsule())
+                                    .padding(6)
+                            }
+                        }
+                        .animation(.easeInOut(duration: 0.25), value: isHighlighted)
+                        .id(item.id)
                         .onTapGesture {
                             // 先塞进 LRU：详情页第一帧就能用真实数据渲染，不会白屏。
                             WallpaperCache.shared.put(item)

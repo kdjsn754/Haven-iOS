@@ -11,7 +11,7 @@ struct DetailView: View {
     let id: String
     let onBack: () -> Void
     let onOpenDetail: (String) -> Void
-    let onOpenUser: (String) -> Void
+    let onOpenUser: (String, String) -> Void
 
     @State private var wallpaper: Wallpaper?
     @State private var similar: [Wallpaper] = []
@@ -311,10 +311,10 @@ struct DetailView: View {
         toasts.show("链接已复制")
     }
 
-    /// 打开上传者主页（页内 push，不出 App）。
+    /// 打开上传者主页（页内 push，不出 App），携带当前壁纸 id 以便自动定位。
     private func openUploader(_ item: Wallpaper) {
         guard let name = item.uploader, !name.isEmpty else { return }
-        onOpenUser(name)
+        onOpenUser(name, item.id)
     }
 
     @MainActor
