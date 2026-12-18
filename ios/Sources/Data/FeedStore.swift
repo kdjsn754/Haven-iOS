@@ -6,7 +6,10 @@ final class FeedStore: ObservableObject {
     @Published private(set) var items: [Wallpaper] = []
     @Published private(set) var loading = false
     @Published private(set) var loadingMore = false
+    @Published private(set) var loadingPrevious = false
     @Published private(set) var endReached = false
+    @Published private(set) var firstLoadedPage = 1
+    @Published private(set) var totalPages = 1
     @Published var error: String?
 
     private var params = FeedParams()
@@ -14,6 +17,7 @@ final class FeedStore: ObservableObject {
     private var lastPage = 1
     private var submittedKey: String?
     private var task: Task<Void, Never>?
+    private var previousTask: Task<Void, Never>?
 
     private var apiKey = ""
 
@@ -65,15 +69,71 @@ final class FeedStore: ObservableObject {
         return endReached ? max(1, page) : max(1, page - 1)
     }
 
+    var hasPreviousPage: Bool {
+        firstLoadedPage > 1
+    }
+
     /// 等待当前正在进行的请求（首屏或翻页）完成。
     func waitForCurrentTask() async {
         await task?.value
     }
 
-    /// 翻下一页并等待请求完成（供作者页自动查找目标壁纸使用）。
+    /// 翻下一页并等待请求完成（供作者页小页数查找使用）。
     func loadMoreAndWait(apiKey: String) async {
         loadMore(apiKey: apiKey)
         await task?.value
+    }
+
+    /// 直接跳转到指定页（供作者页二分查找命中后秒切到目标页）。
+    func jumpToPage(_ targetPage: Int, items newItems: [Wallpaper], lastPage newLastPage: Int) {
+        task?.cancel()
+        previousTask?.cancel()
+        loading = false
+        loadingMore = false
+        loadingPrevious = false
+        error = nil
+
+        let clampedPage = max(1, targetPage)
+        let clampedLast = max(newLastPage, clampedPage)
+        items = newItems
+        firstLoadedPage = clampedPage
+        lastPage = clampedLast
+        totalPages = clampedLast
+        endReached = clampedPage >= clampedLast || newItems.isEmpty
+        page = endReached ? clampedPage : clampedPage + 1
+        onStateChanged?()
+    }
+
+    /// 向上加载上一页（当从中间页开始浏览时，补全前面的作品）。
+    func loadPrevious(apiKey: String) {
+        self.apiKey = apiKey
+        guard firstLoadedPage > 1, !loading, !loadingPrevious else { return }
+        previousTask?.cancel()
+        loadingPrevious = true
+
+        let targetPage = firstLoadedPage - 1
+        let requestParams = params
+        let key = apiKey
+
+        previousTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let result = try await WallhavenAPI.shared.search(params: requestParams, page: targetPage, apiKey: key)
+                if Task.isCancelled { return }
+                let known = Set(self.items.map { $0.id })
+                let fresh = result.items.filter { !known.contains($0.id) }
+                if !fresh.isEmpty {
+                    self.items.insert(contentsOf: fresh, at: 0)
+                }
+                self.firstLoadedPage = targetPage
+                self.lastPage = max(self.lastPage, result.lastPage)
+                self.totalPages = self.lastPage
+                self.onStateChanged?()
+            } catch {
+                // 上翻失败时不覆盖已有列表，静默结束即可
+            }
+            self.loadingPrevious = false
+        }
     }
 
     func refresh(apiKey: String) async {
@@ -115,8 +175,10 @@ final class FeedStore: ObservableObject {
 
         submittedKey = key
         items = restored
+        firstLoadedPage = 1
         page = max(1, (dict["page"] as? Int) ?? 2)
         lastPage = max(1, (dict["last_page"] as? Int) ?? page)
+        totalPages = lastPage
         endReached = (dict["end_reached"] as? Bool) ?? false
         if let rawSort = dict["sorting"] as? String, let s = Sorting(rawValue: rawSort) {
             params.sorting = s
@@ -129,10 +191,13 @@ final class FeedStore: ObservableObject {
     private func start(reset: Bool) {
         task?.cancel()
         if reset {
+            previousTask?.cancel()
+            loadingPrevious = false
             loading = true
             error = nil
             items = []
             endReached = false
+            firstLoadedPage = 1
         } else {
             loadingMore = true
         }
@@ -156,6 +221,7 @@ final class FeedStore: ObservableObject {
                     self.items.append(contentsOf: result.items.filter { !known.contains($0.id) })
                 }
                 self.lastPage = result.lastPage
+                self.totalPages = result.lastPage
                 self.endReached = requestPage >= result.lastPage || result.items.isEmpty
                 if !self.endReached { self.page = requestPage + 1 } else { self.page = requestPage }
                 self.error = nil

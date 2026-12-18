@@ -268,6 +268,14 @@ struct Wallpaper: Identifiable, Hashable {
 
     var dateLabel: String { String(createdAt.prefix(10)) }
 
+    /// 标准化上传时间（"yyyy-MM-dd HH:mm:ss"），可直接按字典序比较先后（供作者页二分定位使用）。
+    var createdAtKey: String {
+        let normalized = createdAt
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "T", with: " ")
+        return String(normalized.prefix(19))
+    }
+
     /// "2024-05-11 10:22" → "2024-05-11 10:22"，只做 ISO 的轻量整理
     var dateTimeLabel: String {
         guard let t = createdAt.firstIndex(of: "T") else { return dateLabel }

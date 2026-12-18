@@ -80,7 +80,7 @@ struct UserView: View {
 private struct UserFeedPage: View {
     private enum LocateState: Equatable {
         case idle
-        case searching(page: Int)
+        case searching(String)
         case notFound(String)
     }
 
@@ -103,8 +103,6 @@ private struct UserFeedPage: View {
     @State private var scrollResetToken = 0
     @State private var locateTask: Task<Void, Never>?
 
-    private let maxAutoLocatePages = 20
-
     private var palette: Palette { Palette(dark: scheme == .dark) }
     private var apiKey: String { settings.trimmedKey }
     private var scrollKey: String { "user.\(username.lowercased()).\(sorting.rawValue)" }
@@ -126,6 +124,10 @@ private struct UserFeedPage: View {
 
                             header
                             sortRow
+
+                            if feed.hasPreviousPage {
+                                pageJumpBar
+                            }
 
                             if feed.items.isEmpty {
                                 stateArea
@@ -185,6 +187,55 @@ private struct UserFeedPage: View {
         }
     }
 
+    // MARK: 中间页导航条（二分跳转后可随时向上翻页或回第 1 页）
+
+    private var pageJumpBar: some View {
+        HStack(spacing: 10) {
+            Text("当前第 \(feed.firstLoadedPage) / \(feed.totalPages) 页")
+                .font(.system(size: 12, weight: .medium).monospacedDigit())
+                .foregroundStyle(palette.textSecondary)
+
+            Spacer(minLength: 0)
+
+            Button {
+                feed.loadPrevious(apiKey: apiKey)
+            } label: {
+                HStack(spacing: 4) {
+                    if feed.loadingPrevious {
+                        ProgressView()
+                            .controlSize(.mini)
+                    } else {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    Text("上一页")
+                        .font(.system(size: 12, weight: .medium))
+                }
+                .foregroundStyle(palette.textPrimary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(palette.surfaceAlt, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(feed.loadingPrevious)
+
+            Button {
+                highlightedId = nil
+                feed.reload(apiKey: apiKey)
+            } label: {
+                Text("回第 1 页")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(palette.textSecondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(palette.surfaceAlt, in: Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 14)
+        .padding(.bottom, 10)
+    }
+
     // MARK: 自动定位进度条
 
     @ViewBuilder
@@ -192,13 +243,13 @@ private struct UserFeedPage: View {
         switch locateState {
         case .idle:
             EmptyView()
-        case .searching(let page):
+        case .searching(let text):
             HStack(spacing: 8) {
                 ProgressView()
                     .controlSize(.small)
                     .tint(palette.onInk)
-                Text(page > 1 ? "正在定位当前壁纸 · 第 \(page) 页" : "正在定位当前壁纸…")
-                    .font(.system(size: 12, weight: .medium))
+                Text(text)
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
                     .foregroundStyle(palette.onInk)
                 Button("取消") {
                     cancelLocate()
@@ -226,7 +277,7 @@ private struct UserFeedPage: View {
         }
     }
 
-    // MARK: 定位逻辑
+    // MARK: 定位逻辑（按上传时间二分查找，几千页也能在 ~10 次请求内精准直达）
 
     private func startLocateIfNeeded(proxy: ScrollViewProxy) {
         guard !hasHandledAnchor, let targetId = anchorWallpaperId, !targetId.isEmpty else { return }
@@ -238,32 +289,12 @@ private struct UserFeedPage: View {
         locateTask?.cancel()
         locateTask = Task { @MainActor in
             withAnimation(.easeOut(duration: 0.2)) {
-                locateState = .searching(page: max(1, feed.loadedPages))
+                locateState = .searching("正在定位当前壁纸…")
             }
 
-            // 等待首屏请求完成
+            // 1. 等待第 1 页加载完成
             await feed.waitForCurrentTask()
             if Task.isCancelled { return }
-
-            // 逐页查找目标壁纸，直到找到 / 到底 / 达到自动查找上限
-            while !Task.isCancelled {
-                if feed.items.contains(where: { $0.id == targetId }) {
-                    locateState = .idle
-                    scrollToTarget(targetId, proxy: proxy)
-                    return
-                }
-                if feed.endReached || feed.error != nil || feed.loadedPages >= maxAutoLocatePages {
-                    break
-                }
-                let nextPage = feed.loadedPages + 1
-                locateState = .searching(page: nextPage)
-                // 轻量节流，避免连续翻页触发 Wallhaven 接口频率限制
-                try? await Task.sleep(nanoseconds: 160_000_000)
-                if Task.isCancelled { return }
-                await feed.loadMoreAndWait(apiKey: apiKey)
-            }
-
-            guard !Task.isCancelled else { return }
 
             if feed.items.contains(where: { $0.id == targetId }) {
                 locateState = .idle
@@ -271,24 +302,138 @@ private struct UserFeedPage: View {
                 return
             }
 
-            let tip: String
-            if let cached = WallpaperCache.shared.get(targetId),
-               !settings.filters.purities.contains(cached.purity) {
-                tip = "当前分级筛选隐藏了这张壁纸"
-            } else if !feed.endReached {
-                tip = "该作品较早，暂未在最近 \(feed.items.count) 张中找到"
-            } else {
-                tip = "未在当前筛选下找到这张壁纸"
+            let total = feed.totalPages
+            if total <= 1 || feed.error != nil {
+                await showNotFound(targetId: targetId)
+                return
             }
 
-            withAnimation(.easeOut(duration: 0.2)) {
-                locateState = .notFound(tip)
+            // 2. 总页数 ≤ 3 时直接顺序拉完，保留从第 1 页开始的完整上下文
+            if total <= 3 {
+                while !Task.isCancelled && !feed.endReached && feed.error == nil {
+                    let next = feed.loadedPages + 1
+                    locateState = .searching("正在定位 · 第 \(next) / \(total) 页")
+                    await feed.loadMoreAndWait(apiKey: apiKey)
+                    if feed.items.contains(where: { $0.id == targetId }) {
+                        locateState = .idle
+                        scrollToTarget(targetId, proxy: proxy)
+                        return
+                    }
+                }
+                await showNotFound(targetId: targetId)
+                return
             }
-            try? await Task.sleep(nanoseconds: 2_800_000_000)
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeInOut(duration: 0.2)) {
-                locateState = .idle
+
+            // 3. 拿到目标壁纸的上传时间（优先读详情页留下的缓存，没有再单独查一次详情）
+            var targetTime = WallpaperCache.shared.get(targetId)?.createdAtKey ?? ""
+            if targetTime.isEmpty {
+                if let detail = try? await WallhavenAPI.shared.wallpaper(id: targetId, apiKey: apiKey) {
+                    WallpaperCache.shared.put(detail)
+                    targetTime = detail.createdAtKey
+                }
             }
+            if Task.isCancelled { return }
+
+            guard !targetTime.isEmpty else {
+                await showNotFound(targetId: targetId)
+                return
+            }
+
+            // 4. 按上传时间倒序二分查找目标页
+            let searchParams = params()
+            let key = apiKey
+            var low = 2
+            var high = total
+            var visited: Set<Int> = [1]
+            var candidatePage: Int?
+            var steps = 0
+            let maxSteps = 18
+
+            while low <= high && steps < maxSteps && !Task.isCancelled {
+                steps += 1
+                let mid = low + (high - low) / 2
+                visited.insert(mid)
+                locateState = .searching("二分定位中 · 第 \(mid) / \(total) 页")
+
+                do {
+                    let result = try await WallhavenAPI.shared.search(params: searchParams, page: mid, apiKey: key)
+                    if Task.isCancelled { return }
+
+                    if result.items.contains(where: { $0.id == targetId }) {
+                        feed.jumpToPage(mid, items: result.items, lastPage: result.lastPage)
+                        locateState = .idle
+                        scrollToTarget(targetId, proxy: proxy)
+                        return
+                    }
+
+                    let times = result.items.map(\.createdAtKey).filter { !$0.isEmpty }
+                    guard let newest = times.max(), let oldest = times.min() else {
+                        high = mid - 1
+                        continue
+                    }
+
+                    if targetTime > newest {
+                        // 目标上传时间更新 → 在更前面的页
+                        high = mid - 1
+                    } else if targetTime < oldest {
+                        // 目标上传时间更早 → 在更后面的页
+                        low = mid + 1
+                    } else {
+                        // 目标时间落在本页区间内（可能同秒上传跨到了相邻页），跳出后扫邻页
+                        candidatePage = mid
+                        break
+                    }
+                } catch {
+                    if Task.isCancelled { return }
+                    break
+                }
+
+                try? await Task.sleep(nanoseconds: 120_000_000)
+            }
+
+            if Task.isCancelled { return }
+
+            // 5. 兜底扫描相邻页（应对同秒上传或边界时间跨页）
+            let center = candidatePage ?? min(max(2, low), total)
+            let neighbors = [center - 1, center + 1, center - 2, center + 2]
+                .filter { $0 >= 2 && $0 <= total && !visited.contains($0) }
+
+            for p in neighbors {
+                if Task.isCancelled { return }
+                locateState = .searching("正在微调 · 第 \(p) / \(total) 页")
+                if let result = try? await WallhavenAPI.shared.search(params: searchParams, page: p, apiKey: key) {
+                    if Task.isCancelled { return }
+                    if result.items.contains(where: { $0.id == targetId }) {
+                        feed.jumpToPage(p, items: result.items, lastPage: result.lastPage)
+                        locateState = .idle
+                        scrollToTarget(targetId, proxy: proxy)
+                        return
+                    }
+                }
+                try? await Task.sleep(nanoseconds: 120_000_000)
+            }
+
+            await showNotFound(targetId: targetId)
+        }
+    }
+
+    private func showNotFound(targetId: String) async {
+        guard !Task.isCancelled else { return }
+        let tip: String
+        if let cached = WallpaperCache.shared.get(targetId),
+           !settings.filters.purities.contains(cached.purity) {
+            tip = "当前分级筛选隐藏了这张壁纸"
+        } else {
+            tip = "未在当前筛选下找到这张壁纸"
+        }
+
+        withAnimation(.easeOut(duration: 0.2)) {
+            locateState = .notFound(tip)
+        }
+        try? await Task.sleep(nanoseconds: 2_800_000_000)
+        guard !Task.isCancelled else { return }
+        withAnimation(.easeInOut(duration: 0.2)) {
+            locateState = .idle
         }
     }
 
