@@ -193,40 +193,25 @@ struct SearchView: View {
     }
 
     private var resultsArea: some View {
-        GeometryReader { geo in
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: 0) {
-                    if results.items.isEmpty {
-                        stateArea
-                            .frame(minHeight: max(geo.size.height * 0.6, 240))
-                    } else {
-                        MasonryColumns(
-                            items: results.items,
-                            columns: settings.columns,
-                            width: geo.size.width - M.gridInset * 2,
-                            showMeta: settings.showMeta,
-                            downloadedIds: settings.downloadedIds,
-                            enableLoadMore: true,
-                            onOpen: { onOpenDetail($0.id) },
-                            onLongPress: { quick = $0 },
-                            onReachEnd: { results.loadMore(apiKey: settings.trimmedKey) }
-                        )
-                        .padding(.horizontal, M.gridInset)
-
-                        if results.loadingMore {
-                            ProgressView()
-                                .frame(width: 22, height: 22)
-                                .tint(palette.textTertiary)
-                                .padding(.vertical, 14)
-                        } else if results.endReached {
-                            Text("到底啦")
-                                .font(F.bodySmall())
-                                .foregroundStyle(palette.textTertiary)
-                                .padding(.vertical, 14)
-                        }
-                    }
-                }
-                .padding(.bottom, 40)
+        Group {
+            if results.items.isEmpty {
+                stateArea
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                WaterfallCollectionView(
+                    items: results.items,
+                    columns: settings.columns,
+                    showMeta: settings.showMeta,
+                    downloadedIds: settings.downloadedIds,
+                    dark: scheme == .dark,
+                    loadingMore: results.loadingMore,
+                    endReached: results.endReached,
+                    loadMoreError: results.error != nil,
+                    bottomInset: 40,
+                    onReachEnd: { results.loadMore(apiKey: settings.trimmedKey) },
+                    onOpen: { onOpenDetail($0.id) },
+                    onLongPress: { quick = $0 }
+                )
             }
         }
     }

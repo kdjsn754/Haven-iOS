@@ -132,78 +132,46 @@ private struct HomeFeedPage: View {
     private var palette: Palette { Palette(dark: scheme == .dark) }
     private var apiKey: String { settings.apiKey.trimmingCharacters(in: .whitespacesAndNewlines) }
 
+    @State private var scrollToTopToken = 0
+
     var body: some View {
-        GeometryReader { geo in
-            let gridWidth = max(1, geo.size.width - M.gridInset * 2)
-            ScrollViewReader { proxy in
+        Group {
+            if feed.items.isEmpty {
                 ScrollView(.vertical, showsIndicators: false) {
-                    VStack(spacing: 0) {
-                        ScrollPositionBridge(
-                            key: scrollKey,
-                            isActive: isActive,
-                            hasContent: !feed.items.isEmpty,
-                            persist: true,
-                            resetToken: resetToken,
-                            resolveTargetY: { store in
-                                if let anchor = store.anchor(for: scrollKey),
-                                   let place = MasonryLayout.placement(
-                                       for: anchor.id,
-                                       items: feed.items,
-                                       columns: settings.columns,
-                                       width: gridWidth
-                                   ) {
-                                    return max(0, place.minY + CGFloat(anchor.deltaY))
-                                }
-                                return store.offset(for: scrollKey)
-                            },
-                            resolveAnchor: { y in
-                                MasonryLayout.anchor(
-                                    at: y,
-                                    items: feed.items,
-                                    columns: settings.columns,
-                                    width: gridWidth
-                                )
-                            },
-                            onNearBottom: {
-                                feed.loadMore(apiKey: apiKey)
-                            }
-                        )
-                        .frame(height: 0)
-                        .id("top")
-
-                        if feed.items.isEmpty {
-                            stateArea
-                                .frame(minHeight: max(geo.size.height * 0.72, 260))
-                        } else {
-                            MasonryColumns(
-                                items: feed.items,
-                                columns: settings.columns,
-                                width: gridWidth,
-                                showMeta: settings.showMeta,
-                                downloadedIds: settings.downloadedIds,
-                                enableLoadMore: true,
-                                onOpen: { onOpenDetail($0.id) },
-                                onLongPress: onLongPress,
-                                onReachEnd: { feed.loadMore(apiKey: apiKey) }
-                            )
-                            .padding(.horizontal, M.gridInset)
-
-                            footer
-                        }
-                    }
-                    .padding(.bottom, 14)
+                    stateArea
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 140)
                 }
                 .refreshable {
                     await feed.refresh(apiKey: apiKey)
                 }
-                .onChange(of: scrollTop.homeTick) { _, _ in
-                    guard isActive else { return }
-                    onResetScroll()
-                    withAnimation(.easeOut(duration: 0.28)) {
-                        proxy.scrollTo("top", anchor: .top)
-                    }
-                }
+            } else {
+                WaterfallCollectionView(
+                    items: feed.items,
+                    columns: settings.columns,
+                    showMeta: settings.showMeta,
+                    downloadedIds: settings.downloadedIds,
+                    isActive: isActive,
+                    dark: scheme == .dark,
+                    scrollMemoryKey: scrollKey,
+                    persistScroll: true,
+                    resetScrollToken: resetToken,
+                    scrollToTopToken: scrollToTopToken,
+                    loadingMore: feed.loadingMore,
+                    endReached: feed.endReached,
+                    loadMoreError: feed.error != nil,
+                    bottomInset: 14,
+                    onRefresh: { await feed.refresh(apiKey: apiKey) },
+                    onReachEnd: { feed.loadMore(apiKey: apiKey) },
+                    onOpen: { onOpenDetail($0.id) },
+                    onLongPress: onLongPress
+                )
             }
+        }
+        .onChange(of: scrollTop.homeTick) { _, _ in
+            guard isActive else { return }
+            onResetScroll()
+            scrollToTopToken += 1
         }
         .onAppear {
             if isActive { submit() }
@@ -239,36 +207,6 @@ private struct HomeFeedPage: View {
                 title: "这里还很安静",
                 subtitle: "换个筛选条件试试"
             )
-        }
-    }
-
-    @ViewBuilder
-    private var footer: some View {
-        if feed.loadingMore {
-            ProgressView()
-                .frame(width: 22, height: 22)
-                .tint(palette.textTertiary)
-                .padding(.vertical, 14)
-        } else if feed.endReached {
-            Text("到底啦")
-                .font(F.bodySmall())
-                .foregroundStyle(palette.textTertiary)
-                .padding(.vertical, 14)
-        } else if feed.error != nil {
-            Button {
-                feed.loadMore(apiKey: apiKey)
-            } label: {
-                Text("加载更多失败，点此重试")
-                    .font(F.bodySmall())
-                    .foregroundStyle(palette.textSecondary)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(palette.surfaceAlt, in: Capsule())
-            }
-            .buttonStyle(.plain)
-            .padding(.vertical, 12)
-        } else {
-            Color.clear.frame(height: 14)
         }
     }
 
