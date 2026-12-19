@@ -212,6 +212,7 @@ struct SearchView: View {
                     onOpen: { onOpenDetail($0.id) },
                     onLongPress: { quick = $0 }
                 )
+                .ignoresSafeArea(.container, edges: .bottom)
             }
         }
     }

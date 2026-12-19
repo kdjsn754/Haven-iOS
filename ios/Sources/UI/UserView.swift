@@ -157,6 +157,7 @@ private struct UserFeedPage: View {
                         onOpen: { onOpenDetail($0.id) },
                         onLongPress: onLongPress
                     )
+                    .ignoresSafeArea(.container, edges: .bottom)
                 }
             }
 

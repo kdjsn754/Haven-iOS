@@ -78,6 +78,7 @@ struct FavoritesView: View {
                     onOpen: { onOpenDetail($0.id) },
                     onLongPress: { pendingRemoval = $0 }
                 )
+                .ignoresSafeArea(.container, edges: .bottom)
             }
         }
     }

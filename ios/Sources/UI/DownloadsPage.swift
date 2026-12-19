@@ -67,6 +67,7 @@ struct DownloadsPage: View {
                             }
                         }
                     )
+                    .ignoresSafeArea(.container, edges: .bottom)
                 }
             }
         }

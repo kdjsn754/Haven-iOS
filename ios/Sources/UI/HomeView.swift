@@ -99,6 +99,7 @@ struct HomeView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .ignoresSafeArea(.container, edges: .bottom)
     }
 
     private func select(_ option: Sorting) {
@@ -166,6 +167,7 @@ private struct HomeFeedPage: View {
                     onOpen: { onOpenDetail($0.id) },
                     onLongPress: onLongPress
                 )
+                .ignoresSafeArea(.container, edges: .bottom)
             }
         }
         .onChange(of: scrollTop.homeTick) { _, _ in
