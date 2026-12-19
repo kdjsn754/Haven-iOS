@@ -299,9 +299,13 @@ struct WallpaperCard: View {
     }
 }
 
-// MARK: - 瀑布流确定性几何计算（与 MasonryColumns 共享完全一致的列分配与高度公式）
+// MARK: - 瀑布流确定性分块几何计算（单 LazyVStack 架构，杜绝双 LazyVStack 跳转时右列空白）
 
 enum MasonryLayout {
+    /// 每块 12 张（正好整除 Wallhaven 每页 24 张）：
+    /// 翻页追加时只会在末尾新增整块，前面已渲染的块纹丝不动、零重排。
+    static let chunkSize = 12
+
     struct Placement {
         let id: String
         let column: Int
@@ -311,65 +315,84 @@ enum MasonryLayout {
         var maxY: CGFloat { minY + height }
     }
 
+    struct Chunk: Identifiable {
+        let id: String
+        let minY: CGFloat
+        let height: CGFloat
+        let columns: [[Wallpaper]]
+    }
+
     static func columnWidth(totalWidth: CGFloat, columns: Int) -> CGFloat {
         let n = CGFloat(max(columns, 1))
         return max(1, (totalWidth - M.gridSpacing * (n - 1)) / n)
     }
 
-    /// 计算所有卡片在瀑布流内部的精确纵向区间（与渲染结果像素级一致）。
-    static func placements(items: [Wallpaper], columns: Int, width: CGFloat) -> [Placement] {
+    /// 把列表切成若干固定高度的瀑布流块，同时产出与渲染结果 100% 像素对齐的布局信息。
+    static func build(items: [Wallpaper], columns: Int, width: CGFloat) -> (chunks: [Chunk], placements: [Placement]) {
+        guard !items.isEmpty, width > 1 else { return ([], []) }
         let count = max(columns, 1)
         let colWidth = columnWidth(totalWidth: width, columns: count)
-        var heights = Array(repeating: CGFloat(0), count: count)
-        var result: [Placement] = []
-        result.reserveCapacity(items.count)
 
-        for item in items {
-            var target = 0
-            if heights.count > 1 {
-                for index in 1..<heights.count where heights[index] < heights[target] {
-                    target = index
+        var chunks: [Chunk] = []
+        var placements: [Placement] = []
+        placements.reserveCapacity(items.count)
+
+        var cursorY: CGFloat = 0
+        var start = 0
+        var chunkIndex = 0
+
+        while start < items.count {
+            let end = min(start + chunkSize, items.count)
+            let slice = items[start..<end]
+
+            var cols = Array(repeating: [Wallpaper](), count: count)
+            var heights = Array(repeating: CGFloat(0), count: count)
+
+            for item in slice {
+                var target = 0
+                if heights.count > 1 {
+                    for i in 1..<heights.count where heights[i] < heights[target] {
+                        target = i
+                    }
                 }
+                let localMinY = heights[target]
+                let h = max(48, colWidth / item.clampedAspect)
+                cols[target].append(item)
+                placements.append(
+                    Placement(
+                        id: item.id,
+                        column: target,
+                        minY: cursorY + localMinY,
+                        height: h
+                    )
+                )
+                heights[target] = localMinY + h + M.gridSpacing
             }
-            let minY = heights[target]
-            let h = max(48, colWidth / item.clampedAspect)
-            result.append(Placement(id: item.id, column: target, minY: minY, height: h))
-            heights[target] = minY + h + M.gridSpacing
+
+            let rawMax = heights.max() ?? 0
+            let chunkHeight = max(1, rawMax > M.gridSpacing ? rawMax - M.gridSpacing : rawMax)
+            let chunkId = "\(chunkIndex)-\(slice.first?.id ?? "")"
+            chunks.append(Chunk(id: chunkId, minY: cursorY, height: chunkHeight, columns: cols))
+
+            cursorY += chunkHeight + M.gridSpacing
+            start = end
+            chunkIndex += 1
         }
-        return result
+
+        return (chunks, placements)
     }
 
-    /// 查找指定壁纸在瀑布流内的精确纵向位置。
+    /// 查找指定壁纸在分块瀑布流内的精确纵向位置。
     static func placement(for id: String, items: [Wallpaper], columns: Int, width: CGFloat) -> Placement? {
-        let count = max(columns, 1)
-        let colWidth = columnWidth(totalWidth: width, columns: count)
-        var heights = Array(repeating: CGFloat(0), count: count)
-
-        for item in items {
-            var target = 0
-            if heights.count > 1 {
-                for index in 1..<heights.count where heights[index] < heights[target] {
-                    target = index
-                }
-            }
-            let minY = heights[target]
-            let h = max(48, colWidth / item.clampedAspect)
-            if item.id == id {
-                return Placement(id: item.id, column: target, minY: minY, height: h)
-            }
-            heights[target] = minY + h + M.gridSpacing
-        }
-        return nil
+        build(items: items, columns: columns, width: width).placements.first { $0.id == id }
     }
 
     /// 给定当前相对瀑布流顶部的滚动偏移 `localY`，找出最靠近视口顶部的锚点壁纸及卡片内偏移。
     static func anchor(at localY: CGFloat, items: [Wallpaper], columns: Int, width: CGFloat) -> (id: String, deltaY: CGFloat)? {
-        guard !items.isEmpty, width > 1 else { return nil }
-        let list = placements(items: items, columns: columns, width: width)
+        let list = build(items: items, columns: columns, width: width).placements
         guard !list.isEmpty else { return nil }
         let y = max(0, localY)
 
-        // 优先找跨过视口顶部线 y 的卡片（minY <= y < maxY），再兜底找最近的卡片
         if let covering = list.first(where: { $0.minY <= y && $0.maxY > y }) {
             return (covering.id, y - covering.minY)
         }
@@ -386,7 +409,7 @@ enum MasonryLayout {
     }
 }
 
-// MARK: - 瀑布流（贪心分配两列，按较短列追加）
+// MARK: - 瀑布流（外层唯一 LazyVStack + 块内同步多列 VStack）
 
 struct MasonryColumns: View {
     let items: [Wallpaper]
@@ -406,69 +429,65 @@ struct MasonryColumns: View {
         MasonryLayout.columnWidth(totalWidth: width, columns: columnCount)
     }
 
-    private var sets: [[Wallpaper]] {
-        var result = Array(repeating: [Wallpaper](), count: columnCount)
-        var heights = Array(repeating: CGFloat(0), count: columnCount)
-        for item in items {
-            var target = 0
-            if heights.count > 1 {
-                for index in 1..<heights.count where heights[index] < heights[target] {
-                    target = index
-                }
-            }
-            result[target].append(item)
-            heights[target] += max(48, columnWidth / item.clampedAspect) + M.gridSpacing
-        }
-        return result
+    private var chunks: [MasonryLayout.Chunk] {
+        MasonryLayout.build(items: items, columns: columnCount, width: width).chunks
     }
 
-    private var triggerIds: Set<String> {
-        guard enableLoadMore else { return [] }
-        return Set(items.suffix(6).map { $0.id })
+    private var triggerChunkId: String? {
+        guard enableLoadMore else { return nil }
+        return chunks.last?.id
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: M.gridSpacing) {
-            ForEach(Array(sets.enumerated()), id: \.offset) { pair in
-                LazyVStack(spacing: M.gridSpacing) {
-                    ForEach(pair.element) { item in
-                        let isHighlighted = highlightedId == item.id
-                        WallpaperCard(
-                            item: item,
-                            width: columnWidth,
-                            showMeta: showMeta,
-                            downloaded: downloadedIds.contains(item.id)
-                        )
-                        .overlay {
-                            if isHighlighted {
-                                RoundedRectangle(cornerRadius: M.cardRadius, style: .continuous)
-                                    .strokeBorder(Color.accentColor, lineWidth: 3)
-                                    .shadow(color: Color.accentColor.opacity(0.45), radius: 8, x: 0, y: 0)
+        let builtChunks = chunks
+        let lastId = triggerChunkId
+        LazyVStack(spacing: M.gridSpacing) {
+            ForEach(builtChunks) { chunk in
+                HStack(alignment: .top, spacing: M.gridSpacing) {
+                    ForEach(Array(chunk.columns.enumerated()), id: \.offset) { pair in
+                        VStack(spacing: M.gridSpacing) {
+                            ForEach(pair.element) { item in
+                                let isHighlighted = highlightedId == item.id
+                                WallpaperCard(
+                                    item: item,
+                                    width: columnWidth,
+                                    showMeta: showMeta,
+                                    downloaded: downloadedIds.contains(item.id)
+                                )
+                                .overlay {
+                                    if isHighlighted {
+                                        RoundedRectangle(cornerRadius: M.cardRadius, style: .continuous)
+                                            .strokeBorder(Color.accentColor, lineWidth: 3)
+                                            .shadow(color: Color.accentColor.opacity(0.45), radius: 8, x: 0, y: 0)
+                                    }
+                                }
+                                .overlay(alignment: .bottomTrailing) {
+                                    if isHighlighted {
+                                        Text("当前")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(Color.white)
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 3)
+                                            .background(Color.accentColor, in: Capsule())
+                                            .padding(6)
+                                    }
+                                }
+                                .animation(.easeInOut(duration: 0.25), value: isHighlighted)
+                                .id(item.id)
+                                .onTapGesture {
+                                    // 先塞进 LRU：详情页第一帧就能用真实数据渲染，不会白屏。
+                                    WallpaperCache.shared.put(item)
+                                    onOpen(item)
+                                }
+                                .onLongPressGesture(minimumDuration: 0.35) { onLongPress(item) }
                             }
                         }
-                        .overlay(alignment: .bottomTrailing) {
-                            if isHighlighted {
-                                Text("当前")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(Color.white)
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 3)
-                                    .background(Color.accentColor, in: Capsule())
-                                    .padding(6)
-                            }
-                        }
-                        .animation(.easeInOut(duration: 0.25), value: isHighlighted)
-                        .id(item.id)
-                        .onTapGesture {
-                            // 先塞进 LRU：详情页第一帧就能用真实数据渲染，不会白屏。
-                            WallpaperCache.shared.put(item)
-                            onOpen(item)
-                        }
-                        .onLongPressGesture(minimumDuration: 0.35) { onLongPress(item) }
-                        .onAppear {
-                            if triggerIds.contains(item.id) { onReachEnd() }
-                        }
+                        .frame(width: columnWidth, alignment: .top)
                     }
+                }
+                .frame(width: width, height: chunk.height, alignment: .top)
+                .onAppear {
+                    if chunk.id == lastId { onReachEnd() }
                 }
             }
         }
