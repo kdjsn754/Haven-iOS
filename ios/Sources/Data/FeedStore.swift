@@ -149,7 +149,7 @@ final class FeedStore: ObservableObject {
 
     // MARK: - 本地快照导入 / 导出
 
-    func exportSnapshot(maxItems: Int = 480) -> [String: Any]? {
+    func exportSnapshot(maxItems: Int = 1200) -> [String: Any]? {
         guard let submittedKey, !items.isEmpty else { return nil }
         let slice = items.count > maxItems ? Array(items.prefix(maxItems)) : items
         var dict: [String: Any] = [
@@ -157,7 +157,15 @@ final class FeedStore: ObservableObject {
             "page": page,
             "last_page": lastPage,
             "end_reached": endReached,
+            "query": params.query,
             "sorting": params.sorting.rawValue,
+            "top_range": params.topRange,
+            "categories": params.categories,
+            "purity": params.purity,
+            "resolution": params.resolution,
+            "ratio": params.ratio,
+            "color": params.color,
+            "order": params.order,
             "items": slice.map { $0.jsonObject },
         ]
         if let seed = params.seed, !seed.isEmpty {
@@ -180,9 +188,18 @@ final class FeedStore: ObservableObject {
         lastPage = max(1, (dict["last_page"] as? Int) ?? page)
         totalPages = lastPage
         endReached = (dict["end_reached"] as? Bool) ?? false
+
+        params.query = (dict["query"] as? String) ?? ""
         if let rawSort = dict["sorting"] as? String, let s = Sorting(rawValue: rawSort) {
             params.sorting = s
         }
+        if let topRange = dict["top_range"] as? String, !topRange.isEmpty { params.topRange = topRange }
+        if let categories = dict["categories"] as? String, !categories.isEmpty { params.categories = categories }
+        if let purity = dict["purity"] as? String, !purity.isEmpty { params.purity = purity }
+        if let resolution = dict["resolution"] as? String { params.resolution = resolution }
+        if let ratio = dict["ratio"] as? String { params.ratio = ratio }
+        if let color = dict["color"] as? String { params.color = color }
+        if let order = dict["order"] as? String, !order.isEmpty { params.order = order }
         if let seed = dict["seed"] as? String, !seed.isEmpty {
             params.seed = seed
         }

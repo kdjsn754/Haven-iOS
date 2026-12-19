@@ -3,7 +3,8 @@ import CoreGraphics
 
 // MARK: - 滚动位置持久化
 
-/// 记住每个列表页面的纵向滚动偏移（`contentOffset.y`），支持内存即时读取与本地文件防抖持久化。
+/// 记住每个列表页面的纵向滚动偏移（`contentOffset.y`）及顶部锚点壁纸，
+/// 支持内存即时读取与本地文件防抖持久化。
 ///
 /// 适用范围：
 /// - 首页四个榜单（`home.date_added` / `home.toplist` / `home.random` / `home.favorites`）
@@ -12,9 +13,15 @@ import CoreGraphics
 /// - 其他临时页面可通过 `persist: false` 仅做会话级记忆
 @MainActor
 final class ScrollMemoryStore: ObservableObject {
+    struct AnchorRecord {
+        let id: String
+        let deltaY: Double
+    }
+
     static let shared = ScrollMemoryStore()
 
     private var offsets: [String: Double] = [:]
+    private var anchors: [String: AnchorRecord] = [:]
     private var persistentKeys: Set<String> = []
     private var saveWorkItem: DispatchWorkItem?
     private let ioQueue = DispatchQueue(label: "com.haven.scroll-memory.io", qos: .utility)
@@ -29,20 +36,54 @@ final class ScrollMemoryStore: ObservableObject {
         CGFloat(max(0, offsets[key] ?? 0))
     }
 
-    func record(_ offset: CGFloat, for key: String, persist: Bool = true) {
+    func anchor(for key: String) -> AnchorRecord? {
+        anchors[key]
+    }
+
+    func record(
+        _ offset: CGFloat,
+        anchorId: String? = nil,
+        anchorDeltaY: CGFloat = 0,
+        for key: String,
+        persist: Bool = true
+    ) {
         let clamped = max(0, Double(offset))
         if persist { persistentKeys.insert(key) }
-        if let existing = offsets[key], abs(existing - clamped) < 1.0 {
-            return
+
+        var changed = false
+        if let existing = offsets[key] {
+            if abs(existing - clamped) >= 1.0 {
+                offsets[key] = clamped
+                changed = true
+            }
+        } else {
+            offsets[key] = clamped
+            changed = true
         }
-        offsets[key] = clamped
-        if persist { scheduleSave() }
+
+        if let anchorId, !anchorId.isEmpty {
+            let delta = Double(anchorDeltaY)
+            if let old = anchors[key] {
+                if old.id != anchorId || abs(old.deltaY - delta) >= 1.0 {
+                    anchors[key] = AnchorRecord(id: anchorId, deltaY: delta)
+                    changed = true
+                }
+            } else {
+                anchors[key] = AnchorRecord(id: anchorId, deltaY: delta)
+                changed = true
+            }
+        }
+
+        if changed && persist { scheduleSave() }
     }
 
     func reset(for key: String, persist: Bool = true) {
         if persist { persistentKeys.insert(key) }
-        guard (offsets[key] ?? 0) != 0 else { return }
+        let hadOffset = (offsets[key] ?? 0) != 0
+        let hadAnchor = anchors[key] != nil
+        guard hadOffset || hadAnchor else { return }
         offsets[key] = 0
+        anchors.removeValue(forKey: key)
         if persist { scheduleSave() }
     }
 
@@ -57,10 +98,15 @@ final class ScrollMemoryStore: ObservableObject {
         }
     }
 
-    private func persistentSnapshot() -> [String: Double] {
-        var result: [String: Double] = [:]
-        for (k, v) in offsets where persistentKeys.contains(k) {
-            result[k] = v
+    private func persistentSnapshot() -> [String: Any] {
+        var result: [String: Any] = [:]
+        for k in persistentKeys {
+            var entry: [String: Any] = ["y": offsets[k] ?? 0]
+            if let a = anchors[k] {
+                entry["anchor_id"] = a.id
+                entry["anchor_delta"] = a.deltaY
+            }
+            result[k] = entry
         }
         return result
     }
@@ -85,7 +131,17 @@ final class ScrollMemoryStore: ObservableObject {
         else { return }
         for (k, v) in raw {
             if let num = v as? NSNumber {
+                // 兼容旧版只存数字的格式
                 offsets[k] = max(0, num.doubleValue)
+                persistentKeys.insert(k)
+            } else if let dict = v as? [String: Any] {
+                if let y = dict["y"] as? NSNumber {
+                    offsets[k] = max(0, y.doubleValue)
+                }
+                if let id = dict["anchor_id"] as? String, !id.isEmpty {
+                    let delta = (dict["anchor_delta"] as? NSNumber)?.doubleValue ?? 0
+                    anchors[k] = AnchorRecord(id: id, deltaY: delta)
+                }
                 persistentKeys.insert(k)
             }
         }
@@ -188,7 +244,7 @@ final class HomeFeedsStore: ObservableObject {
     private func buildPayload() -> [String: Any] {
         var dict: [String: Any] = [:]
         for tab in Self.homeTabs {
-            if let snap = stores[tab]?.exportSnapshot(maxItems: 480) {
+            if let snap = stores[tab]?.exportSnapshot(maxItems: 1200) {
                 dict[tab.rawValue] = snap
             }
         }

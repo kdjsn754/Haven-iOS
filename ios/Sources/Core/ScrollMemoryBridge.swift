@@ -1,21 +1,29 @@
 import SwiftUI
 import UIKit
 
-/// 无侵入地追踪并恢复 SwiftUI `ScrollView` 的纵向滚动偏移（`contentOffset.y`）。
-///
-/// 实现要点：
-/// 1. 放进 `ScrollView` 内部作为 0 高度探针，沿 `superview` 向上定位宿主 `UIScrollView`；
-/// 2. 只用 KVO 监听 `contentOffset` 和 `contentSize`，绝不替换 `scrollView.delegate`，
-///    因此不会干扰系统 `.refreshable`、侧滑返回或液态玻璃底栏收起；
-/// 3. 恢复时等待 `LazyVStack` 撑开 `contentSize`（带超时上限），一旦用户手指触碰立即放弃自动恢复，
-///    绝不和用户抢手势。
+/// 命令式纵向滚动指令（强制锁定 `x = 0`，避免双列瀑布流用 `ScrollViewReader` 时发生横向偏移）。
+struct ScrollCommand: Equatable {
+    let targetY: CGFloat
+    let animated: Bool
+    let token: Int
+}
+
+/// 无侵入地追踪并恢复 SwiftUI `ScrollView` 的纵向滚动偏移（`contentOffset.y`），
+/// 同时支持精确锚点反算、命令式纵向定位（死锁 `x = 0`）与可靠的 `UIScrollView` 触底加载检测。
 struct ScrollPositionBridge: UIViewRepresentable {
     let key: String
     var isActive: Bool = true
     var hasContent: Bool = true
     var persist: Bool = true
     var resetToken: Int = 0
+    var scrollCommand: ScrollCommand? = nil
     var memory: ScrollMemoryStore? = nil
+    /// 可选：从已保存的锚点壁纸 ID 反算当前屏幕宽度下的精确目标 Y。
+    var resolveTargetY: ((ScrollMemoryStore) -> CGFloat)? = nil
+    /// 可选：根据当前滚动 Y 计算最靠近顶部的锚点壁纸 ID 及卡片内相对偏移。
+    var resolveAnchor: ((CGFloat) -> (String, CGFloat)?)? = nil
+    /// 可选：距底部不足阈值时回调（作为 `LazyVStack` `.onAppear` 触底加载的双保险）。
+    var onNearBottom: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -67,22 +75,28 @@ struct ScrollPositionBridge: UIViewRepresentable {
 
         private var lastKey: String
         private var lastResetToken: Int
+        private var lastCommandToken: Int?
         private var hasRestored = false
         private var isApplyingOffset = false
         private var pendingTargetY: CGFloat?
+        private var pendingAnimated = false
         private var restoreDeadline: Date?
         private var settleDeadline: Date?
+        private var lastNearBottomTrigger = Date.distantPast
 
         init(_ parent: ScrollPositionBridge) {
             self.parent = parent
             self.lastKey = parent.key
             self.lastResetToken = parent.resetToken
+            self.lastCommandToken = parent.scrollCommand?.token
         }
 
         func update(with newParent: ScrollPositionBridge, probe: ProbeView) {
             let keyChanged = newParent.key != lastKey
             let resetChanged = newParent.resetToken != lastResetToken
             let contentJustArrived = !parent.hasContent && newParent.hasContent
+            let newCommand = newParent.scrollCommand
+            let commandChanged = newCommand != nil && newCommand?.token != lastCommandToken
 
             parent = newParent
 
@@ -90,6 +104,7 @@ struct ScrollPositionBridge: UIViewRepresentable {
                 lastKey = newParent.key
                 hasRestored = false
                 pendingTargetY = nil
+                pendingAnimated = false
                 restoreDeadline = nil
                 settleDeadline = nil
             }
@@ -98,11 +113,25 @@ struct ScrollPositionBridge: UIViewRepresentable {
                 lastResetToken = newParent.resetToken
                 hasRestored = true
                 pendingTargetY = nil
+                pendingAnimated = false
                 restoreDeadline = nil
                 settleDeadline = nil
             }
 
             attachIfNeeded(from: probe)
+
+            if commandChanged, let cmd = newCommand {
+                lastCommandToken = cmd.token
+                hasRestored = false
+                pendingTargetY = max(0, cmd.targetY)
+                pendingAnimated = cmd.animated
+                restoreDeadline = Date().addingTimeInterval(2.2)
+                settleDeadline = nil
+                if let sv = scrollView {
+                    applyPendingRestore(on: sv)
+                }
+                return
+            }
 
             if newParent.isActive && newParent.hasContent && (!hasRestored || contentJustArrived) {
                 beginRestoreIfNeeded()
@@ -111,7 +140,9 @@ struct ScrollPositionBridge: UIViewRepresentable {
 
         func attachIfNeeded(from probe: ProbeView) {
             guard scrollView == nil else {
-                if parent.isActive && parent.hasContent && !hasRestored {
+                if let sv = scrollView, pendingTargetY != nil {
+                    applyPendingRestore(on: sv)
+                } else if parent.isActive && parent.hasContent && !hasRestored {
                     beginRestoreIfNeeded()
                 }
                 return
@@ -119,7 +150,9 @@ struct ScrollPositionBridge: UIViewRepresentable {
             guard let found = findVerticalScrollView(from: probe) else { return }
             scrollView = found
             observe(found)
-            if parent.isActive && parent.hasContent && !hasRestored {
+            if pendingTargetY != nil {
+                applyPendingRestore(on: found)
+            } else if parent.isActive && parent.hasContent && !hasRestored {
                 beginRestoreIfNeeded()
             }
         }
@@ -128,7 +161,6 @@ struct ScrollPositionBridge: UIViewRepresentable {
             var cursor = view.superview
             while let current = cursor {
                 if let sv = current as? UIScrollView {
-                    // 跳过只做横向滚动的内层 ScrollView
                     if sv.bounds.height >= 120 || !sv.alwaysBounceHorizontal {
                         return sv
                     }
@@ -159,7 +191,7 @@ struct ScrollPositionBridge: UIViewRepresentable {
         private func beginRestoreIfNeeded() {
             guard !hasRestored, let sv = scrollView else { return }
             let store = parent.memory ?? .shared
-            let saved = store.offset(for: parent.key)
+            let saved = parent.resolveTargetY?(store) ?? store.offset(for: parent.key)
             if saved <= 1 {
                 hasRestored = true
                 pendingTargetY = nil
@@ -167,28 +199,36 @@ struct ScrollPositionBridge: UIViewRepresentable {
             }
             if pendingTargetY == nil {
                 pendingTargetY = saved
-                restoreDeadline = Date().addingTimeInterval(1.8)
+                pendingAnimated = false
+                restoreDeadline = Date().addingTimeInterval(2.4)
             }
             applyPendingRestore(on: sv)
         }
 
         @MainActor
         private func handleContentSizeChange(in sv: UIScrollView) {
-            guard pendingTargetY != nil else { return }
-            applyPendingRestore(on: sv)
+            if pendingTargetY != nil {
+                applyPendingRestore(on: sv)
+                return
+            }
+            checkNearBottom(in: sv)
         }
 
         @MainActor
         private func handleOffsetChange(in sv: UIScrollView) {
             if isApplyingOffset { return }
 
+            // 保险：纵向 ScrollView 绝不允许出现横向漂移
+            if abs(sv.contentOffset.x) > 0.5 && !sv.isTracking && !sv.isDragging {
+                isApplyingOffset = true
+                sv.setContentOffset(CGPoint(x: 0, y: sv.contentOffset.y), animated: false)
+                isApplyingOffset = false
+            }
+
             // 用户开始手动滑动：立即让权，停止一切自动恢复
             if sv.isTracking || sv.isDragging {
                 if pendingTargetY != nil {
-                    pendingTargetY = nil
-                    restoreDeadline = nil
-                    settleDeadline = nil
-                    hasRestored = true
+                    finishRestore(checkBottomIn: nil)
                 }
             }
 
@@ -201,10 +241,32 @@ struct ScrollPositionBridge: UIViewRepresentable {
             }
 
             guard parent.isActive, parent.hasContent, hasRestored else { return }
-            // 下拉刷新时 contentOffset.y 可能小于 -adjustedContentInset.top，统一钳位到 >= 0
             let y = max(0, sv.contentOffset.y)
             let store = parent.memory ?? .shared
-            store.record(y, for: parent.key, persist: parent.persist)
+            if let anchor = parent.resolveAnchor?(y) {
+                store.record(y, anchorId: anchor.0, anchorDeltaY: anchor.1, for: parent.key, persist: parent.persist)
+            } else {
+                store.record(y, for: parent.key, persist: parent.persist)
+            }
+
+            checkNearBottom(in: sv)
+        }
+
+        @MainActor
+        private func checkNearBottom(in sv: UIScrollView) {
+            guard parent.isActive, parent.hasContent, hasRestored, pendingTargetY == nil else { return }
+            guard let onNearBottom = parent.onNearBottom else { return }
+            let viewportHeight = sv.bounds.height
+            guard viewportHeight > 0, sv.contentSize.height > viewportHeight * 0.4 else { return }
+
+            let visibleBottom = sv.contentOffset.y + viewportHeight
+            let remaining = sv.contentSize.height - visibleBottom
+            guard remaining < 650 else { return }
+
+            let now = Date()
+            guard now.timeIntervalSince(lastNearBottomTrigger) >= 0.45 else { return }
+            lastNearBottomTrigger = now
+            onNearBottom()
         }
 
         @MainActor
@@ -212,13 +274,13 @@ struct ScrollPositionBridge: UIViewRepresentable {
             guard let targetY = pendingTargetY else { return }
 
             if sv.isTracking || sv.isDragging {
-                finishRestore()
+                finishRestore(checkBottomIn: sv)
                 return
             }
 
             let now = Date()
             if let deadline = restoreDeadline, now > deadline {
-                finishRestore()
+                finishRestore(checkBottomIn: sv)
                 return
             }
 
@@ -229,31 +291,39 @@ struct ScrollPositionBridge: UIViewRepresentable {
             guard maxScrollableY > 0 else { return }
 
             let desiredY = min(targetY, maxScrollableY)
-            if abs(sv.contentOffset.y - desiredY) > 1.0 {
+            if abs(sv.contentOffset.y - desiredY) > 1.0 || abs(sv.contentOffset.x) > 0.5 {
                 isApplyingOffset = true
-                sv.setContentOffset(CGPoint(x: sv.contentOffset.x, y: desiredY), animated: false)
+                let animate = pendingAnimated
+                pendingAnimated = false
+                // 永远强制 x = 0，杜绝双列瀑布流横向偏移
+                sv.setContentOffset(CGPoint(x: 0, y: desiredY), animated: animate)
                 isApplyingOffset = false
             }
 
             // 如果 contentSize 已经足够撑到目标位置，再留一小段稳定期吸收 LazyVStack 的布局微调
             if maxScrollableY >= targetY - 2 {
                 if settleDeadline == nil {
-                    settleDeadline = now.addingTimeInterval(0.32)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.36) { [weak self] in
-                        self?.finishRestore()
+                    settleDeadline = now.addingTimeInterval(0.45)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                        guard let self else { return }
+                        self.finishRestore(checkBottomIn: self.scrollView)
                     }
                 } else if let settle = settleDeadline, now >= settle {
-                    finishRestore()
+                    finishRestore(checkBottomIn: sv)
                 }
             }
         }
 
         @MainActor
-        private func finishRestore() {
+        private func finishRestore(checkBottomIn sv: UIScrollView?) {
             pendingTargetY = nil
+            pendingAnimated = false
             restoreDeadline = nil
             settleDeadline = nil
             hasRestored = true
+            if let sv {
+                checkNearBottom(in: sv)
+            }
         }
     }
 }

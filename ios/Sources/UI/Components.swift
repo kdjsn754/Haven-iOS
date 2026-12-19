@@ -299,6 +299,93 @@ struct WallpaperCard: View {
     }
 }
 
+// MARK: - 瀑布流确定性几何计算（与 MasonryColumns 共享完全一致的列分配与高度公式）
+
+enum MasonryLayout {
+    struct Placement {
+        let id: String
+        let column: Int
+        let minY: CGFloat
+        let height: CGFloat
+        var midY: CGFloat { minY + height * 0.5 }
+        var maxY: CGFloat { minY + height }
+    }
+
+    static func columnWidth(totalWidth: CGFloat, columns: Int) -> CGFloat {
+        let n = CGFloat(max(columns, 1))
+        return max(1, (totalWidth - M.gridSpacing * (n - 1)) / n)
+    }
+
+    /// 计算所有卡片在瀑布流内部的精确纵向区间（与渲染结果像素级一致）。
+    static func placements(items: [Wallpaper], columns: Int, width: CGFloat) -> [Placement] {
+        let count = max(columns, 1)
+        let colWidth = columnWidth(totalWidth: width, columns: count)
+        var heights = Array(repeating: CGFloat(0), count: count)
+        var result: [Placement] = []
+        result.reserveCapacity(items.count)
+
+        for item in items {
+            var target = 0
+            if heights.count > 1 {
+                for index in 1..<heights.count where heights[index] < heights[target] {
+                    target = index
+                }
+            }
+            let minY = heights[target]
+            let h = max(48, colWidth / item.clampedAspect)
+            result.append(Placement(id: item.id, column: target, minY: minY, height: h))
+            heights[target] = minY + h + M.gridSpacing
+        }
+        return result
+    }
+
+    /// 查找指定壁纸在瀑布流内的精确纵向位置。
+    static func placement(for id: String, items: [Wallpaper], columns: Int, width: CGFloat) -> Placement? {
+        let count = max(columns, 1)
+        let colWidth = columnWidth(totalWidth: width, columns: count)
+        var heights = Array(repeating: CGFloat(0), count: count)
+
+        for item in items {
+            var target = 0
+            if heights.count > 1 {
+                for index in 1..<heights.count where heights[index] < heights[target] {
+                    target = index
+                }
+            }
+            let minY = heights[target]
+            let h = max(48, colWidth / item.clampedAspect)
+            if item.id == id {
+                return Placement(id: item.id, column: target, minY: minY, height: h)
+            }
+            heights[target] = minY + h + M.gridSpacing
+        }
+        return nil
+    }
+
+    /// 给定当前相对瀑布流顶部的滚动偏移 `localY`，找出最靠近视口顶部的锚点壁纸及卡片内偏移。
+    static func anchor(at localY: CGFloat, items: [Wallpaper], columns: Int, width: CGFloat) -> (id: String, deltaY: CGFloat)? {
+        guard !items.isEmpty, width > 1 else { return nil }
+        let list = placements(items: items, columns: columns, width: width)
+        guard !list.isEmpty else { return nil }
+        let y = max(0, localY)
+
+        // 优先找跨过视口顶部线 y 的卡片（minY <= y < maxY），再兜底找最近的卡片
+        if let covering = list.first(where: { $0.minY <= y && $0.maxY > y }) {
+            return (covering.id, y - covering.minY)
+        }
+        var best = list[0]
+        var bestDist = abs(best.minY - y)
+        for p in list {
+            let d = abs(p.minY - y)
+            if d < bestDist {
+                best = p
+                bestDist = d
+            }
+        }
+        return (best.id, y - best.minY)
+    }
+}
+
 // MARK: - 瀑布流（贪心分配两列，按较短列追加）
 
 struct MasonryColumns: View {
@@ -316,8 +403,7 @@ struct MasonryColumns: View {
     private var columnCount: Int { max(columns, 1) }
 
     private var columnWidth: CGFloat {
-        let n = CGFloat(columnCount)
-        return max(1, (width - M.gridSpacing * (n - 1)) / n)
+        MasonryLayout.columnWidth(totalWidth: width, columns: columnCount)
     }
 
     private var sets: [[Wallpaper]] {
@@ -331,7 +417,7 @@ struct MasonryColumns: View {
                 }
             }
             result[target].append(item)
-            heights[target] += columnWidth / item.clampedAspect + M.gridSpacing
+            heights[target] += max(48, columnWidth / item.clampedAspect) + M.gridSpacing
         }
         return result
     }

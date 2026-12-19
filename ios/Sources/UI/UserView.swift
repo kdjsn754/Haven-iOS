@@ -101,6 +101,9 @@ private struct UserFeedPage: View {
     @State private var highlightedId: String?
     @State private var hasHandledAnchor = false
     @State private var scrollResetToken = 0
+    @State private var scrollCommand: ScrollCommand?
+    @State private var commandSeq = 0
+    @State private var headerHeight: CGFloat = 120
     @State private var locateTask: Task<Void, Never>?
 
     private var palette: Palette { Palette(dark: scheme == .dark) }
@@ -109,80 +112,93 @@ private struct UserFeedPage: View {
 
     var body: some View {
         GeometryReader { geo in
-            ScrollViewReader { proxy in
-                ZStack(alignment: .top) {
-                    ScrollView(.vertical, showsIndicators: false) {
-                        VStack(spacing: 0) {
-                            ScrollPositionBridge(
-                                key: scrollKey,
-                                isActive: isActive && locateState == .idle,
-                                hasContent: !feed.items.isEmpty,
-                                persist: false,
-                                resetToken: scrollResetToken
-                            )
-                            .frame(height: 0)
+            let gridWidth = max(1, geo.size.width - M.gridInset * 2)
+            let viewportHeight = max(1, geo.size.height)
+            ZStack(alignment: .top) {
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 0) {
+                        ScrollPositionBridge(
+                            key: scrollKey,
+                            isActive: isActive && locateState == .idle,
+                            hasContent: !feed.items.isEmpty,
+                            persist: false,
+                            resetToken: scrollResetToken,
+                            scrollCommand: scrollCommand,
+                            onNearBottom: {
+                                feed.loadMore(apiKey: apiKey)
+                            }
+                        )
+                        .frame(height: 0)
 
+                        VStack(spacing: 0) {
                             header
                             sortRow
 
                             if feed.hasPreviousPage {
                                 pageJumpBar
                             }
-
-                            if feed.items.isEmpty {
-                                stateArea
-                                    .frame(minHeight: max(geo.size.height * 0.5, 220))
-                            } else {
-                                MasonryColumns(
-                                    items: feed.items,
-                                    columns: settings.columns,
-                                    width: geo.size.width - M.gridInset * 2,
-                                    showMeta: settings.showMeta,
-                                    downloadedIds: settings.downloadedIds,
-                                    enableLoadMore: true,
-                                    highlightedId: highlightedId,
-                                    onOpen: { onOpenDetail($0.id) },
-                                    onLongPress: onLongPress,
-                                    onReachEnd: { feed.loadMore(apiKey: apiKey) }
-                                )
-                                .padding(.horizontal, M.gridInset)
-
-                                footer
-                            }
                         }
-                        .padding(.bottom, 40)
-                    }
-                    .refreshable {
-                        cancelLocate()
-                        highlightedId = nil
-                        await feed.refresh(apiKey: apiKey)
-                    }
+                        .background(
+                            GeometryReader { hGeo in
+                                Color.clear
+                                    .onAppear { headerHeight = hGeo.size.height }
+                                    .onChange(of: hGeo.size.height) { _, h in headerHeight = h }
+                            }
+                        )
 
-                    locateBanner
-                }
-                .onAppear {
-                    if isActive {
-                        submit()
-                        startLocateIfNeeded(proxy: proxy)
+                        if feed.items.isEmpty {
+                            stateArea
+                                .frame(minHeight: max(geo.size.height * 0.5, 220))
+                        } else {
+                            MasonryColumns(
+                                items: feed.items,
+                                columns: settings.columns,
+                                width: gridWidth,
+                                showMeta: settings.showMeta,
+                                downloadedIds: settings.downloadedIds,
+                                enableLoadMore: true,
+                                highlightedId: highlightedId,
+                                onOpen: { onOpenDetail($0.id) },
+                                onLongPress: onLongPress,
+                                onReachEnd: { feed.loadMore(apiKey: apiKey) }
+                            )
+                            .padding(.horizontal, M.gridInset)
+
+                            footer
+                        }
                     }
+                    .padding(.bottom, 40)
                 }
-                .onChange(of: isActive) { _, nowActive in
-                    if nowActive {
-                        submit()
-                        startLocateIfNeeded(proxy: proxy)
-                    } else {
-                        cancelLocate()
-                    }
+                .refreshable {
+                    cancelLocate()
+                    highlightedId = nil
+                    await feed.refresh(apiKey: apiKey)
                 }
-                .onChange(of: settings.filters.purities) { _, _ in
-                    if isActive { submit() }
+
+                locateBanner
+            }
+            .onAppear {
+                if isActive {
+                    submit()
+                    startLocateIfNeeded(gridWidth: gridWidth, viewportHeight: viewportHeight)
                 }
-                .onChange(of: settings.apiKey) { _, _ in
-                    if isActive { submit() }
-                }
-                .onDisappear {
+            }
+            .onChange(of: isActive) { _, nowActive in
+                if nowActive {
+                    submit()
+                    startLocateIfNeeded(gridWidth: gridWidth, viewportHeight: viewportHeight)
+                } else {
                     cancelLocate()
                 }
+            }
+            .onChange(of: settings.filters.purities) { _, _ in
+                if isActive { submit() }
+            }
+            .onChange(of: settings.apiKey) { _, _ in
+                if isActive { submit() }
+            }
+            .onDisappear {
+                cancelLocate()
             }
         }
     }
@@ -279,7 +295,7 @@ private struct UserFeedPage: View {
 
     // MARK: 定位逻辑（按上传时间二分查找，几千页也能在 ~10 次请求内精准直达）
 
-    private func startLocateIfNeeded(proxy: ScrollViewProxy) {
+    private func startLocateIfNeeded(gridWidth: CGFloat, viewportHeight: CGFloat) {
         guard !hasHandledAnchor, let targetId = anchorWallpaperId, !targetId.isEmpty else { return }
         hasHandledAnchor = true
         // 清空同作者旧会话滚动位置，避免和本次定位冲突
@@ -298,7 +314,7 @@ private struct UserFeedPage: View {
 
             if feed.items.contains(where: { $0.id == targetId }) {
                 locateState = .idle
-                scrollToTarget(targetId, proxy: proxy)
+                scrollToTarget(targetId, gridWidth: gridWidth, viewportHeight: viewportHeight)
                 return
             }
 
@@ -316,7 +332,7 @@ private struct UserFeedPage: View {
                     await feed.loadMoreAndWait(apiKey: apiKey)
                     if feed.items.contains(where: { $0.id == targetId }) {
                         locateState = .idle
-                        scrollToTarget(targetId, proxy: proxy)
+                        scrollToTarget(targetId, gridWidth: gridWidth, viewportHeight: viewportHeight)
                         return
                     }
                 }
@@ -362,7 +378,7 @@ private struct UserFeedPage: View {
                     if result.items.contains(where: { $0.id == targetId }) {
                         feed.jumpToPage(mid, items: result.items, lastPage: result.lastPage)
                         locateState = .idle
-                        scrollToTarget(targetId, proxy: proxy)
+                        scrollToTarget(targetId, gridWidth: gridWidth, viewportHeight: viewportHeight)
                         return
                     }
 
@@ -406,7 +422,7 @@ private struct UserFeedPage: View {
                     if result.items.contains(where: { $0.id == targetId }) {
                         feed.jumpToPage(p, items: result.items, lastPage: result.lastPage)
                         locateState = .idle
-                        scrollToTarget(targetId, proxy: proxy)
+                        scrollToTarget(targetId, gridWidth: gridWidth, viewportHeight: viewportHeight)
                         return
                     }
                 }
@@ -437,15 +453,23 @@ private struct UserFeedPage: View {
         }
     }
 
-    private func scrollToTarget(_ targetId: String, proxy: ScrollViewProxy) {
+    /// 用确定性数学布局算出目标卡片的精确垂直中心，通过 `ScrollPositionBridge` 强制 `x = 0` 居中滚动，
+    /// 彻底避免 SwiftUI `ScrollViewReader.scrollTo(..., anchor: .center)` 把右列卡片横向拉偏。
+    private func scrollToTarget(_ targetId: String, gridWidth: CGFloat, viewportHeight: CGFloat) {
         highlightedId = targetId
-        // 先立即跳过去让 LazyVStack 展开目标附近区域，再微调居中对齐
-        proxy.scrollTo(targetId, anchor: .center)
         Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 150_000_000)
+            // 等一拍让 jumpToPage 的新布局和顶部 pageJumpBar 高度更新完成
+            try? await Task.sleep(nanoseconds: 90_000_000)
             guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.25)) {
-                proxy.scrollTo(targetId, anchor: .center)
+            if let place = MasonryLayout.placement(
+                for: targetId,
+                items: feed.items,
+                columns: settings.columns,
+                width: gridWidth
+            ) {
+                let targetY = max(0, headerHeight + place.midY - viewportHeight * 0.5)
+                commandSeq += 1
+                scrollCommand = ScrollCommand(targetY: targetY, animated: true, token: commandSeq)
             }
             // 高亮保留约 3.5 秒后柔和淡出
             try? await Task.sleep(nanoseconds: 3_500_000_000)
@@ -540,6 +564,19 @@ private struct UserFeedPage: View {
                 .font(F.bodySmall())
                 .foregroundStyle(palette.textTertiary)
                 .padding(.vertical, 16)
+        } else if feed.error != nil {
+            Button {
+                feed.loadMore(apiKey: apiKey)
+            } label: {
+                Text("加载更多失败，点此重试")
+                    .font(F.bodySmall())
+                    .foregroundStyle(palette.textSecondary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(palette.surfaceAlt, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .padding(.vertical, 12)
         }
     }
 

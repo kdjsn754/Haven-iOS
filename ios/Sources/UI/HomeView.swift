@@ -134,6 +134,7 @@ private struct HomeFeedPage: View {
 
     var body: some View {
         GeometryReader { geo in
+            let gridWidth = max(1, geo.size.width - M.gridInset * 2)
             ScrollViewReader { proxy in
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(spacing: 0) {
@@ -142,7 +143,30 @@ private struct HomeFeedPage: View {
                             isActive: isActive,
                             hasContent: !feed.items.isEmpty,
                             persist: true,
-                            resetToken: resetToken
+                            resetToken: resetToken,
+                            resolveTargetY: { store in
+                                if let anchor = store.anchor(for: scrollKey),
+                                   let place = MasonryLayout.placement(
+                                       for: anchor.id,
+                                       items: feed.items,
+                                       columns: settings.columns,
+                                       width: gridWidth
+                                   ) {
+                                    return max(0, place.minY + CGFloat(anchor.deltaY))
+                                }
+                                return store.offset(for: scrollKey)
+                            },
+                            resolveAnchor: { y in
+                                MasonryLayout.anchor(
+                                    at: y,
+                                    items: feed.items,
+                                    columns: settings.columns,
+                                    width: gridWidth
+                                )
+                            },
+                            onNearBottom: {
+                                feed.loadMore(apiKey: apiKey)
+                            }
                         )
                         .frame(height: 0)
                         .id("top")
@@ -154,7 +178,7 @@ private struct HomeFeedPage: View {
                             MasonryColumns(
                                 items: feed.items,
                                 columns: settings.columns,
-                                width: geo.size.width - M.gridInset * 2,
+                                width: gridWidth,
                                 showMeta: settings.showMeta,
                                 downloadedIds: settings.downloadedIds,
                                 enableLoadMore: true,
@@ -230,6 +254,19 @@ private struct HomeFeedPage: View {
                 .font(F.bodySmall())
                 .foregroundStyle(palette.textTertiary)
                 .padding(.vertical, 14)
+        } else if feed.error != nil {
+            Button {
+                feed.loadMore(apiKey: apiKey)
+            } label: {
+                Text("加载更多失败，点此重试")
+                    .font(F.bodySmall())
+                    .foregroundStyle(palette.textSecondary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(palette.surfaceAlt, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .padding(.vertical, 12)
         } else {
             Color.clear.frame(height: 14)
         }
