@@ -19,11 +19,20 @@ struct HavenApp: App {
                 .environmentObject(homeFeeds)
                 .environmentObject(toasts)
                 .preferredColorScheme(settings.theme.colorScheme)
+                .task {
+                    // 启动 3 秒后静默巡检一次磁盘缓存，避开首屏加载高峰
+                    try? await Task.sleep(nanoseconds: 3_000_000_000)
+                    guard !Task.isCancelled else { return }
+                    ImageCache.shared.trimInBackground()
+                }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .inactive || phase == .background {
                 homeFeeds.flush()
                 ScrollMemoryStore.shared.flush()
+            }
+            if phase == .background {
+                ImageCache.shared.trimInBackground()
             }
         }
     }

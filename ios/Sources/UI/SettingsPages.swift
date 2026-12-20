@@ -271,6 +271,13 @@ struct StoragePage: View {
                 }
                 .buttonStyle(.plain)
                 SettingsDivider()
+                SettingsSegmentedRow(
+                    symbol: "gauge.with.dots.needle.67percent", tint: SettingsTint.indigo,
+                    title: "缓存上限",
+                    options: [(200, "200M"), (300, "300M"), (500, "500M"), (1024, "1G")],
+                    selection: $settings.cacheLimitMB
+                )
+                SettingsDivider()
                 Button {
                     settings.clearRecent()
                     toasts.show("搜索历史已清空")
@@ -297,7 +304,7 @@ struct StoragePage: View {
                 .buttonStyle(.plain)
             }
 
-            Text("图片缓存用于加速预览与查看，清除后再次浏览会重新下载。")
+            Text("图片缓存用于加速预览与查看；超过上限时会自动清理较旧的缓存，保留近期图片。下载记录仅支持手动管理。")
                 .font(.system(size: 11))
                 .foregroundStyle(palette.textTertiary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -305,6 +312,11 @@ struct StoragePage: View {
                 .padding(.top, 10)
         }
         .onAppear { refreshCacheSize() }
+        .onChange(of: settings.cacheLimitMB) { _, _ in
+            ImageCache.shared.trimInBackground {
+                refreshCacheSize()
+            }
+        }
         .confirmationDialog(
             "清空全部收藏？",
             isPresented: $confirmClearFavorites,

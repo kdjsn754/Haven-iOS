@@ -87,6 +87,12 @@ final class AppSettings: ObservableObject {
     @Published var wifiOnly: Bool {
         didSet { defaults.set(wifiOnly, forKey: "wifi_only") }
     }
+    @Published var cacheLimitMB: Int {
+        didSet {
+            defaults.set(cacheLimitMB, forKey: "cache_limit_mb")
+            ImageCache.shared.setLimitMB(cacheLimitMB, trimNow: true)
+        }
+    }
     @Published var showMeta: Bool {
         didSet { defaults.set(showMeta, forKey: "show_resolution") }
     }
@@ -106,6 +112,11 @@ final class AppSettings: ObservableObject {
         columns = savedColumns == 3 ? 3 : 2
         theme = ThemeMode(rawValue: defaults.string(forKey: "theme_mode") ?? "") ?? .system
         wifiOnly = defaults.bool(forKey: "wifi_only")
+        let savedLimit = defaults.integer(forKey: "cache_limit_mb")
+        let validLimits = [200, 300, 500, 1024]
+        let resolvedLimit = validLimits.contains(savedLimit) ? savedLimit : 300
+        cacheLimitMB = resolvedLimit
+        ImageCache.shared.setLimitMB(resolvedLimit, trimNow: false)
         showMeta = defaults.object(forKey: "show_resolution") as? Bool ?? true
         recentSearches = defaults.stringArray(forKey: "recent_searches") ?? []
         filters = FilterState.from(json: defaults.dictionary(forKey: "feed_filters"))
