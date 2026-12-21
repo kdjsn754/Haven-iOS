@@ -244,7 +244,8 @@ final class HomeFeedsStore: ObservableObject {
     private func buildPayload() -> [String: Any] {
         var dict: [String: Any] = [:]
         for tab in Self.homeTabs {
-            if let snap = stores[tab]?.exportSnapshot(maxItems: 1200) {
+            let anchorId = ScrollMemoryStore.shared.anchor(for: scrollKey(for: tab))?.id
+            if let snap = stores[tab]?.exportSnapshot(maxItems: 600, anchorId: anchorId) {
                 dict[tab.rawValue] = snap
             }
         }

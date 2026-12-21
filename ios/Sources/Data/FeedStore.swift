@@ -149,11 +149,32 @@ final class FeedStore: ObservableObject {
 
     // MARK: - 本地快照导入 / 导出
 
-    func exportSnapshot(maxItems: Int = 1200) -> [String: Any]? {
+    /// 导出本地快照：当列表超过 `maxItems` 时，绝不再砍掉用户正在看的尾部，
+    /// 而是以当前锚点（或尾部）为核心保留滑动窗口，确保无论刷到多少页都能精准回到当前位置。
+    func exportSnapshot(maxItems: Int = 600, anchorId: String? = nil) -> [String: Any]? {
         guard let submittedKey, !items.isEmpty else { return nil }
-        let slice = items.count > maxItems ? Array(items.prefix(maxItems)) : items
+
+        let slice: [Wallpaper]
+        let savedFirstPage: Int
+        if items.count <= maxItems {
+            slice = items
+            savedFirstPage = firstLoadedPage
+        } else {
+            // 默认保留最后 maxItems 张；如果当前锚点更靠前，则以锚点前留 120 张为起点截取窗口
+            var startIndex = items.count - maxItems
+            if let anchorId, let idx = items.firstIndex(where: { $0.id == anchorId }) {
+                let desiredStart = max(0, idx - 120)
+                startIndex = min(startIndex, desiredStart)
+            }
+            // 按 24 张/页估算丢弃的页数，保持页码语义连续
+            let droppedPages = startIndex / 24
+            slice = Array(items[startIndex..<min(startIndex + maxItems, items.count)])
+            savedFirstPage = firstLoadedPage + droppedPages
+        }
+
         var dict: [String: Any] = [
             "submitted_key": submittedKey,
+            "first_loaded_page": savedFirstPage,
             "page": page,
             "last_page": lastPage,
             "end_reached": endReached,
@@ -183,7 +204,7 @@ final class FeedStore: ObservableObject {
 
         submittedKey = key
         items = restored
-        firstLoadedPage = 1
+        firstLoadedPage = max(1, (dict["first_loaded_page"] as? Int) ?? 1)
         page = max(1, (dict["page"] as? Int) ?? 2)
         lastPage = max(1, (dict["last_page"] as? Int) ?? page)
         totalPages = lastPage

@@ -206,7 +206,7 @@ struct SearchView: View {
                     dark: scheme == .dark,
                     loadingMore: results.loadingMore,
                     endReached: results.endReached,
-                    loadMoreError: results.error != nil,
+                    loadMoreError: results.error,
                     bottomInset: 40,
                     onReachEnd: { results.loadMore(apiKey: settings.trimmedKey) },
                     onOpen: { onOpenDetail($0.id) },

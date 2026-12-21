@@ -145,7 +145,7 @@ private struct UserFeedPage: View {
                         scrollToItem: scrollCommand,
                         loadingMore: feed.loadingMore,
                         endReached: feed.endReached,
-                        loadMoreError: feed.error != nil,
+                        loadMoreError: feed.error,
                         endText: "已经到底啦",
                         bottomInset: 40,
                         onRefresh: {
