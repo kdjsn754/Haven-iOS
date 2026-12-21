@@ -10,6 +10,9 @@ final class ImageCache {
     private let memory = NSCache<NSString, UIImage>()
     private let dir: URL
     private let ioQueue = DispatchQueue(label: "com.haven.image-cache.io", qos: .utility)
+    private let session: URLSession
+    private let inflightLock = NSLock()
+    private var inflight: [String: Task<UIImage?, Never>] = [:]
 
     /// 磁盘缓存上限（MB），默认 300 MB；超出时按最久未访问（LRU）只清理旧文件，降到 80% 即停。
     private var maxDiskBytes: Int64 = 300 * 1024 * 1024
@@ -24,6 +27,14 @@ final class ImageCache {
         dir = base.appendingPathComponent("HavenImages", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         memory.countLimit = 240
+
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 15
+        cfg.timeoutIntervalForResource = 40
+        cfg.httpMaximumConnectionsPerHost = 6
+        cfg.waitsForConnectivity = true
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        session = URLSession(configuration: cfg)
     }
 
     /// 更新磁盘缓存上限（MB），并按需在后台清理超出上限的最旧文件。
@@ -66,26 +77,84 @@ final class ImageCache {
         return image
     }
 
-    func load(_ url: String) async -> UIImage? {
+    func load(_ url: String, fallback: String? = nil) async -> UIImage? {
+        if let primary = await loadSingle(url) { return primary }
+        if let fallback, !fallback.isEmpty, fallback != url {
+            return await loadSingle(fallback)
+        }
+        return nil
+    }
+
+    private func loadSingle(_ url: String) async -> UIImage? {
         if let cached = cached(url) { return cached }
+        guard !url.isEmpty, URL(string: url) != nil else { return nil }
+
+        // 请求去重：同一张图已在下载时直接复用进行中的 Task
+        let task: Task<UIImage?, Never> = {
+            inflightLock.lock()
+            defer { inflightLock.unlock() }
+            if let existing = inflight[url] {
+                return existing
+            }
+            let created = Task<UIImage?, Never> { [weak self] in
+                guard let self else { return nil }
+                defer {
+                    self.inflightLock.lock()
+                    self.inflight.removeValue(forKey: url)
+                    self.inflightLock.unlock()
+                }
+                return await self.fetchWithRetry(url)
+            }
+            inflight[url] = created
+            return created
+        }()
+
+        return await task.value
+    }
+
+    private func fetchWithRetry(_ url: String) async -> UIImage? {
         guard let link = URL(string: url) else { return nil }
-        var request = URLRequest(url: link)
-        request.setValue("Haven/1.0 (iOS)", forHTTPHeaderField: "User-Agent")
-        request.timeoutInterval = 30
-        guard let (data, _) = try? await URLSession.shared.data(for: request),
-              let image = UIImage(data: data) else { return nil }
-        memory.setObject(image, forKey: url as NSString)
-        let file = fileURL(url)
-        ioQueue.async { [weak self] in
-            guard let self else { return }
-            try? data.write(to: file, options: .atomic)
-            self.writesSinceTrim += 1
-            if self.writesSinceTrim >= 40 {
-                self.writesSinceTrim = 0
-                self.performTrimLocked()
+        let delays: [UInt64] = [0, 600_000_000, 1_500_000_000]
+
+        for (attempt, delay) in delays.enumerated() {
+            if Task.isCancelled { return nil }
+            if delay > 0 {
+                try? await Task.sleep(nanoseconds: delay)
+                if Task.isCancelled { return nil }
+            }
+
+            var request = URLRequest(url: link)
+            request.setValue("Haven/1.0 (iOS)", forHTTPHeaderField: "User-Agent")
+            request.setValue("image/avif,image/webp,image/apng,image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
+            request.timeoutInterval = 15
+
+            do {
+                let (data, response) = try await session.data(for: request)
+                let code = (response as? HTTPURLResponse)?.statusCode ?? 200
+                if code == 404 || code == 410 {
+                    // 资源明确不存在，不必重试
+                    return nil
+                }
+                guard (200..<300).contains(code), !data.isEmpty, let image = UIImage(data: data) else {
+                    continue
+                }
+                memory.setObject(image, forKey: url as NSString)
+                let file = fileURL(url)
+                ioQueue.async { [weak self] in
+                    guard let self else { return }
+                    try? data.write(to: file, options: .atomic)
+                    self.writesSinceTrim += 1
+                    if self.writesSinceTrim >= 40 {
+                        self.writesSinceTrim = 0
+                        self.performTrimLocked()
+                    }
+                }
+                return image
+            } catch {
+                if attempt == delays.count - 1 { return nil }
             }
         }
-        return image
+        return nil
     }
 
     func clear() {

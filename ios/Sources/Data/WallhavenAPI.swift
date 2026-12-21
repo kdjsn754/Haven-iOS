@@ -10,9 +10,10 @@ final class WallhavenAPI {
 
     init() {
         let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 30
+        cfg.timeoutIntervalForRequest = 20
         cfg.timeoutIntervalForResource = 45
-        cfg.waitsForConnectivity = false
+        cfg.httpMaximumConnectionsPerHost = 4
+        cfg.waitsForConnectivity = true
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         session = URLSession(configuration: cfg)
     }

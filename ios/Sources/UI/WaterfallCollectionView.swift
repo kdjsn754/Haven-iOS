@@ -142,6 +142,18 @@ extension WaterfallCollectionView {
             host.onLayout = { [weak self] in
                 self?.handleHostLayout()
             }
+
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(handleWillEnterForeground),
+                name: UIApplication.willEnterForegroundNotification,
+                object: nil
+            )
+        }
+
+        @objc private func handleWillEnterForeground() {
+            // 切出去开关代理/换节点再回来时，自动补载当前屏幕上还没出图的卡片
+            updateVisibleCells()
         }
 
         func apply(_ newParent: WaterfallCollectionView) {
@@ -789,9 +801,14 @@ private final class WallpaperCollectionCell: UICollectionViewCell {
         currentPill.backgroundColor = accent
         currentPill.isHidden = !highlighted
 
-        // 图片加载（防重复加载与复用串图）
+        // 图片加载（防重复加载与复用串图；支持 /orig/ 失败自动回退 thumbLarge）
         let url = item.previewUrl
+        let fallback = item.thumbLarge
         if representedId == item.id && representedUrl == url && imageView.image != nil {
+            return
+        }
+        // 如果同一张图正在加载中就不重复取消重启
+        if representedId == item.id && representedUrl == url && loadTask != nil {
             return
         }
         representedId = item.id
@@ -799,7 +816,7 @@ private final class WallpaperCollectionCell: UICollectionViewCell {
         loadTask?.cancel()
         loadTask = nil
 
-        if let cached = ImageCache.shared.cached(url) {
+        if let cached = ImageCache.shared.cached(url) ?? ImageCache.shared.cached(fallback) {
             imageView.image = cached
             return
         }
@@ -807,9 +824,14 @@ private final class WallpaperCollectionCell: UICollectionViewCell {
         imageView.image = nil
         let targetId = item.id
         loadTask = Task { @MainActor [weak self] in
-            let loaded = await ImageCache.shared.load(url)
-            guard !Task.isCancelled, let self, self.representedId == targetId else { return }
-            self.imageView.image = loaded
+            let loaded = await ImageCache.shared.load(url, fallback: fallback)
+            guard let self else { return }
+            if self.representedId == targetId {
+                self.loadTask = nil
+                if !Task.isCancelled {
+                    self.imageView.image = loaded
+                }
+            }
         }
     }
 }
