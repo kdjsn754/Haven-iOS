@@ -322,34 +322,6 @@ extension WaterfallCollectionView {
             checkNearBottom()
         }
 
-        func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-            if !decelerate {
-                persistCurrentPositionNow(scrollView)
-            }
-        }
-
-        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
-            persistCurrentPositionNow(scrollView)
-        }
-
-        private func persistCurrentPositionNow(_ scrollView: UIScrollView) {
-            guard parent.isActive, parent.persistScroll, !items.isEmpty, hasRestored,
-                  let key = parent.scrollMemoryKey else { return }
-            let y = max(0, scrollView.contentOffset.y)
-            if let anchor = layout.anchor(at: y) {
-                ScrollMemoryStore.shared.record(
-                    y,
-                    anchorId: anchor.id,
-                    anchorDeltaY: anchor.deltaY,
-                    for: key,
-                    persist: true
-                )
-            } else {
-                ScrollMemoryStore.shared.record(y, for: key, persist: true)
-            }
-            ScrollMemoryStore.shared.flush()
-        }
-
         private func scrollToTop(animated: Bool) {
             let topY = -collectionView.adjustedContentInset.top
             isProgrammaticScroll = true
